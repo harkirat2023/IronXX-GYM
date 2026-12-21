@@ -1,15 +1,17 @@
 // Firebase configuration for IRONX FITNESS CLUB
-// Replace these values with your own Firebase project credentials.
-// See README.md for setup instructions.
+// Public Firebase web-app configuration. Replace from Firebase Console >
+// Project settings > Your apps > Web app config. Security is enforced by rules.
 
+// For Firebase JS SDK v7.20.0 and later, measurementId is optional
 export const firebaseConfig = {
-  apiKey: "AIzaSyCTi-9cgC9i03KvwhEbuOMmb3fjYrBFh74",
-  authDomain: "ironx-gym.firebaseapp.com",
-  projectId: "ironx-gym",
-  storageBucket: "ironx-gym.firebasestorage.app",
-  messagingSenderId: "1061978187995",
-  appId: "1:1061978187995:web:5266c6f13d8426c0f984fe",
-  measurementId: "G-9V5JC9BGDM"
+  apiKey: "AIzaSyB74i3JZvOUN3M4dumsayQOMI7JfX2Gh0Q",
+  authDomain: "ironxx-gym.firebaseapp.com",
+  projectId: "ironxx-gym",
+  storageBucket: "ironxx-gym.firebasestorage.app",
+  messagingSenderId: "629721471415",
+  appId: "1:629721471415:web:a4575e8e8c85efc3f17032",
+  measurementId: "G-BGF039MNY9"
 };
 
-export const ADMIN_EMAIL = "owner@ironxgym.com"; // change to your owner email
+// Legacy UI hint only; authorization uses the server-signed owner claim.
+export const ADMIN_EMAIL = "ironxfitnessclub@gmail.com";

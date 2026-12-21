@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "firebase-admin": "^14.7.0",
+    "openai": "^7.80.0"
+  }
+}
