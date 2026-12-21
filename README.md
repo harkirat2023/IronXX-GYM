@@ -1,11 +1,11 @@
 # IRONX FITNESS CLUB
 
-Static HTML, CSS and vanilla JavaScript website and owner dashboard for IRONX FITNESS CLUB, using Firebase Authentication, Cloud Firestore, Firebase Storage and Netlify Functions.
+Static HTML, CSS and vanilla JavaScript website and owner dashboard for IRONX FITNESS CLUB, using Firebase Authentication, Cloud Firestore and Netlify Functions. Core functionality does not use Firebase Storage.
 
 ## Implemented status
 
 - **Phase 1 (local implementation):** public homepage, Firebase owner login, responsive dashboard, public plans/content and enquiry submission through a Netlify Function.
-- **Phase 2 (local implementation):** server-verified owner custom claims, Firestore/Storage rules, protected owner API functions, membership period history, transactional member/renewal/payment/lead conversion operations, idempotency, Asia/Kolkata date helpers and expanded reports/backup.
+- **Phase 2 (local implementation):** server-verified owner custom claims, Firestore rules, protected owner API functions, membership period history, transactional member/renewal/payment/lead conversion operations, idempotency, Asia/Kolkata date helpers and expanded reports/backup.
 - Automated tests are run with `node --test tests/*.test.mjs`. They exercise local code and fakes; they do not verify connected Firebase or Netlify production services.
 - Firebase/Netlify live configuration and browser behavior require manual verification. Phase 3 messaging, WhatsApp, email campaigns and automation are not implemented.
 
@@ -29,7 +29,7 @@ netlify dev
 Deploy rules and application:
 
 ```sh
-firebase deploy --only firestore:rules,storage
+firebase deploy --only firestore:rules --project ironxx-gym
 netlify deploy --prod
 ```
 

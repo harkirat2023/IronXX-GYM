@@ -7,7 +7,6 @@ export const firebaseConfig = {
   apiKey: "AIzaSyB74i3JZvOUN3M4dumsayQOMI7JfX2Gh0Q",
   authDomain: "ironxx-gym.firebaseapp.com",
   projectId: "ironxx-gym",
-  storageBucket: "ironxx-gym.firebasestorage.app",
   messagingSenderId: "629721471415",
   appId: "1:629721471415:web:a4575e8e8c85efc3f17032",
   measurementId: "G-BGF039MNY9"

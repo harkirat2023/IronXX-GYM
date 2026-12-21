@@ -14,6 +14,6 @@ Configure server values in Netlify → Site configuration → Environment variab
 | `GOOGLE_APPLICATION_CREDENTIALS` | Optional claim-script alternative | Path to service-account JSON for local script use only; never deploy a local path. |
 | `OWNER_UID` | Optional claim-script UID input | Firebase Authentication user UID; not a secret, but protect owner assignment workflow. |
 
-`js/firebase-config.js` contains public web-app configuration placeholders. Obtain API key, auth domain, project ID, storage bucket, sender ID and app ID from Firebase Console → Project settings → General → Web app. These are public identifiers, not Admin credentials. No WhatsApp, Resend, `TIMEZONE`, or messaging variables are currently consumed by the code.
+`js/firebase-config.js` contains public web-app configuration. Obtain API key, auth domain, project ID, sender ID and app ID from Firebase Console → Project settings → General → Web app. These are public identifiers, not Admin credentials. Storage bucket is not needed. No WhatsApp, Resend, `TIMEZONE`, or messaging variables are currently consumed by the code.
 
 Netlify UI is preferred for production secrets. To run `netlify dev`, configure environment variables locally using a git-ignored `.env`; verify `.gitignore` before adding one. Do not paste secrets into source or documentation.

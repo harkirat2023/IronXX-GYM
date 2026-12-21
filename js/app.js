@@ -20,11 +20,9 @@ const content = () => $('#content');
 
 let auth = null;
 let db = null;
-let storage = null;
 let currentView = 'dashboard';
 let shellReady = false;
 let lastFocusedEl = null;
-let activeCameraStream = null;
 let ownerDenied = false;
 
 /* --------------------------------------------------------------------------
@@ -41,6 +39,11 @@ function esc(value) {
 /** Escape text and keep line breaks inside HTML. */
 function escLines(value) {
   return esc(value).replace(/\r?\n/g, '<br>');
+}
+
+function memberInitials(name) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  return (parts.length > 1 ? parts[0][0] + parts[parts.length - 1][0] : (parts[0] || 'M').slice(0, 2)).toUpperCase();
 }
 
 /** Allow only http(s) URLs or root-relative paths (for href/src attributes). */
@@ -219,10 +222,6 @@ function showModal(html) {
 function closeModal() {
   const modal = $('#modal');
   const body = $('#modalBody');
-  if (activeCameraStream) {
-    try { activeCameraStream.getTracks().forEach((track) => track.stop()); } catch (_) { /* ignore */ }
-    activeCameraStream = null;
-  }
   if (!modal || modal.classList.contains('hidden')) return;
   modal.classList.add('hidden');
   if (body) body.innerHTML = '';
@@ -852,14 +851,14 @@ async function renderMembers() {
         <tbody>${arr.length ? arr.map((m) => {
           const status = deriveMemberStatus(m, todayStr);
           return `<tr>
-          <td>${esc(m.memberId)}</td><td>${esc(m.name)}</td><td>${esc(m.phone)}</td><td>${esc(m.plan || '')}</td>
+          <td>${esc(m.memberId)}</td><td><span class="member-name-cell"><span class="member-avatar" aria-hidden="true">${esc(memberInitials(m.name))}</span>${esc(m.name)}</span></td><td>${esc(m.phone)}</td><td>${esc(m.plan || '')}</td>
           <td>${statusBadge(status)}</td>
           <td>${esc(fmtDate(m.expiryDate))}</td><td>${esc(money(m.pendingBalance))}</td>
           <td><div class="row-actions">
             <button class="btn btn-sm" type="button" data-action="view" data-id="${esc(m.id)}">View</button>
             <button class="btn btn-sm" type="button" data-action="renew" data-id="${esc(m.id)}">Renew</button>
             <button class="btn btn-sm" type="button" data-action="edit" data-id="${esc(m.id)}">Edit</button>
-            <button class="btn btn-sm btn-danger" type="button" data-action="delete" data-id="${esc(m.id)}">Del</button>
+            <button class="btn btn-sm btn-danger" type="button" data-action="delete" data-id="${esc(m.id)}">Archive</button>
           </div></td>
         </tr>`;
         }).join('') : '<tr><td colspan="8">No members yet. Add your first member to get started.</td></tr>'}</tbody>
@@ -903,7 +902,6 @@ async function viewMember(id) {
   if (!d.exists) { toast('Member not found.'); return; }
   const m = { id: d.id, ...d.data() };
   const todayStr = today();
-  const photoUrl = safeUrl(m.photoURL);
   // Legacy payment/attendance records may store either the Firestore document
   // ID or the business Member ID in `memberId`; match both.
   const payDocs = pays.docs
@@ -964,7 +962,7 @@ async function viewMember(id) {
     : '<tr><td colspan="6">No payments recorded for this member yet.</td></tr>';
 
   showModal(`
-    ${photoUrl ? `<img src="${esc(photoUrl)}" alt="Member photo" style="width:100px;height:100px;border-radius:50%;object-fit:cover;margin-bottom:10px">` : ''}
+    <div class="member-avatar member-avatar--large" aria-label="${esc(memberInitials(m.name))}">${esc(memberInitials(m.name))}</div>
     <h3>${esc(m.name)} <small>(${esc(m.memberId)})</small> ${statusBadge(status)}</h3>
     <p>Father/Guardian: ${esc(m.fatherName || '')} | Gender: ${esc(m.gender || '')} | DOB: ${esc(fmtDate(m.dob))}</p>
     <p>Phone: ${esc(m.phone)} | Emergency: ${esc(m.emergency || '')}</p>
@@ -1206,9 +1204,9 @@ async function deleteMember(id) {
   const d = await db.collection('members').doc(id).get();
   if (!d.exists) { toast('Member not found.'); return; }
   const name = d.data().name || 'this member';
-  if (!confirm(`Delete member "${name}"? This cannot be undone. Membership period history and payment records are kept for audit.`)) return;
-  await db.collection('members').doc(id).delete();
-  toast('Member deleted');
+  if (!confirm(`Archive member "${name}"? Their record, payment history and membership history will be retained.`)) return;
+  await db.collection('members').doc(id).update({ inactive: true, active: false, status: 'Inactive', membershipStatus: 'Inactive', archivedAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+  toast('Member archived. History retained.');
   await renderMembers();
 }
 
@@ -1243,7 +1241,6 @@ async function memberForm(m = null) {
   }
 
   const defaultId = m?.memberId || await nextMemberId();
-  const photoUrl = m?.photoURL ? safeUrl(m.photoURL) : '';
   const gender = m?.gender || 'Male';
   const genderList = ['Male', 'Female', 'Other'].includes(gender) ? ['Male', 'Female', 'Other'] : [gender, 'Male', 'Female', 'Other'];
   const existingHasPeriod = Boolean(m && m.currentPeriodId);
@@ -1290,14 +1287,8 @@ async function memberForm(m = null) {
       <div class="editor-note">Adding a member creates the member record, the first membership period and (when Amount Paid is more than ₹0) a payment receipt. Expiry is calculated inclusively from the plan duration.</div>` : (existingHasPeriod
         ? '<div class="editor-note">This member already has membership period history. Editing plan/dates/fees here only corrects the member summary and does not rewrite past periods; use <b>Renew Membership</b> to add a new period.</div>'
         : '<div class="editor-note">Legacy member record (no membership periods yet). Set the real plan, dates and fees here, or use <b>Renew Membership</b> to start the period history.</div>')}
-      <div class="form-group"><label for="photoInput">Profile Photo</label>
-        <input type="file" name="photo" accept="image/*" capture="environment" id="photoInput">
-        <button type="button" class="btn btn-sm" id="openCamBtn" style="margin-top:6px">📷 Live Camera Se Photo Le</button>
-        <video id="camVideo" autoplay playsinline muted style="width:100%;max-width:300px;display:none;margin-top:8px;border-radius:8px"></video>
-        <canvas id="camCanvas" style="display:none"></canvas>
-        <button type="button" class="btn btn-sm btn-success" id="captureBtn" style="display:none;margin-top:6px">📸 Capture</button>
-      </div>
-      ${photoUrl ? `<img src="${esc(photoUrl)}" alt="Current member photo" style="width:80px;height:80px;border-radius:50%;object-fit:cover;margin:8px 0">` : ''}
+      <div class="member-avatar member-avatar--form" aria-hidden="true">${esc(memberInitials(m?.name || 'New Member'))}</div>
+      <p class="field-help">Member profiles use initials avatars. No photo upload is required.</p>
       <div class="form-group"><label for="mfNotes">Notes</label><textarea id="mfNotes" name="notes">${esc(m?.notes || '')}</textarea></div>
       <p id="memberFormMsg" class="status-line" role="status" hidden></p>
       <div class="modal-actions">
@@ -1356,52 +1347,6 @@ async function memberForm(m = null) {
   if (!m) applyPlan();
   recalcPending();
 
-  // Live camera capture (kept from the existing dashboard)
-  const openCamBtn = $('#openCamBtn');
-  const captureBtn = $('#captureBtn');
-  const camVideo = $('#camVideo');
-  const camCanvas = $('#camCanvas');
-
-  if (openCamBtn) {
-    openCamBtn.addEventListener('click', async () => {
-      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-        toast('Camera is not available in this browser. Use the file picker instead.');
-        return;
-      }
-      try {
-        activeCameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
-        if (camVideo) { camVideo.srcObject = activeCameraStream; camVideo.style.display = 'block'; }
-        if (captureBtn) captureBtn.style.display = 'inline-block';
-      } catch (err) {
-        toast('Camera access denied: ' + (err && err.message ? err.message : 'permission error'));
-      }
-    });
-  }
-
-  if (captureBtn) {
-    captureBtn.addEventListener('click', () => {
-      if (!camVideo || !camCanvas || !camVideo.videoWidth) return;
-      camCanvas.width = camVideo.videoWidth;
-      camCanvas.height = camVideo.videoHeight;
-      camCanvas.getContext('2d').drawImage(camVideo, 0, 0);
-      camCanvas.toBlob((blob) => {
-        if (!blob) { toast('Could not capture the photo. Try again.'); return; }
-        const file = new File([blob], 'capture.jpg', { type: 'image/jpeg' });
-        const dt = new DataTransfer();
-        dt.items.add(file);
-        const photoInput = $('#photoInput');
-        if (photoInput) photoInput.files = dt.files;
-        toast('Photo captured!');
-      }, 'image/jpeg');
-      if (activeCameraStream) {
-        activeCameraStream.getTracks().forEach((track) => track.stop());
-        activeCameraStream = null;
-      }
-      camVideo.style.display = 'none';
-      captureBtn.style.display = 'none';
-    });
-  }
-
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     setFormMsg('', false);
@@ -1410,7 +1355,6 @@ async function memberForm(m = null) {
     try {
       const fd = new FormData(form);
       const data = Object.fromEntries(fd.entries());
-      delete data.photo;
       delete data.paymentMethod;
       delete data.paymentDate;
       ['totalFee', 'amountPaid'].forEach((key) => { data[key] = Number(data[key]) || 0; });
@@ -1422,24 +1366,7 @@ async function memberForm(m = null) {
       data.planId = planId;
       data.updatedAt = new Date().toISOString();
 
-      let uploadedPhotoUrl = null;
-      const fileInput = $('#photoInput');
-      const file = fileInput && fileInput.files ? fileInput.files[0] : null;
-      if (file) {
-        try {
-          const safeId = String(data.memberId || 'x').replace(/[^A-Za-z0-9_-]/g, '_');
-          const ref = storage.ref('members/' + safeId + '_' + Date.now());
-          await ref.put(file);
-          uploadedPhotoUrl = await ref.getDownloadURL();
-        } catch (err) {
-          console.error('Photo upload failed:', err && err.code);
-          toast('Photo upload failed. Saving the member without the new photo.');
-        }
-      }
-
       if (m) {
-        if (uploadedPhotoUrl) data.photoURL = uploadedPhotoUrl;
-        else if (photoUrl) data.photoURL = photoUrl;
         await db.collection('members').doc(m.id).update(data);
         toast('Member updated');
         closeModal();
@@ -1477,7 +1404,6 @@ async function memberForm(m = null) {
         joiningDate: String(data.joiningDate || today()),
         address: String(data.address || ''),
         notes: String(data.notes || ''),
-        photoURL: uploadedPhotoUrl || '',
         planId,
         startDate,
         totalFee: data.totalFee,
@@ -2430,6 +2356,10 @@ async function renderReports() {
         <button class="btn btn-sm" id="r2" type="button">Pending Payments CSV</button>
         <button class="btn btn-sm" id="r3" type="button">Active Members CSV</button>
         <button class="btn btn-sm" id="r4" type="button">Expired Members CSV</button>
+        <button class="btn btn-sm" id="r6" type="button">Expenses CSV</button>
+        <button class="btn btn-sm" id="r7" type="button">Staff CSV</button>
+        <button class="btn btn-sm" id="r8" type="button">Leads CSV</button>
+        <button class="btn btn-sm" id="r9" type="button">Attendance CSV</button>
         <button class="btn btn-sm" id="r5" type="button">Download JSON Backup</button>
       </div>
     </div>`;
@@ -2444,6 +2374,10 @@ async function renderReports() {
     return status === 'Active' || status === 'Expiring Soon';
   }, 'active.csv'));
   $('#r4').onclick = run(() => exportMembers((m) => deriveMemberStatus(m, today()) === 'Expired', 'expired.csv'));
+  $('#r6').onclick = run(() => exportCSV('expenses', 'expenses.csv'));
+  $('#r7').onclick = run(() => exportCSV('staff', 'staff.csv'));
+  $('#r8').onclick = run(() => exportCSV('leads', 'leads.csv'));
+  $('#r9').onclick = run(() => exportCSV('attendance', 'attendance.csv'));
   $('#r5').onclick = run(backupJSON);
 }
 
@@ -2609,7 +2543,6 @@ function startApp() {
   firebase.initializeApp(firebaseConfig);
   auth = firebase.auth();
   db = firebase.firestore();
-  storage = firebase.storage();
   bindShell();
   bindAuth();
 }

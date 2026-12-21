@@ -13,7 +13,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-storage-compat.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js" defer></script>
 </head>
 <body class="dashboard-page">
   <!-- AUTH LOADER: visible until Firebase confirms an authenticated owner -->
@@ -34,19 +34,23 @@
   <div id="appShell" class="screen">
     <aside id="sidebar" aria-label="Dashboard navigation">
       <div class="brand">IRONX<br><span>FITNESS CLUB</span></div>
-      <nav>
+      <nav aria-label="Primary navigation">
         <button class="nav-btn active" type="button" data-view="dashboard">Dashboard</button>
         <button class="nav-btn" type="button" data-view="members">Members</button>
-        <button class="nav-btn" type="button" data-view="leads">Leads &amp; Enquiries</button>
-        <button class="nav-btn" type="button" data-view="plans">Membership Plans</button>
-        <button class="nav-btn" type="button" data-view="website">Website Content</button>
         <button class="nav-btn" type="button" data-view="payments">Payments</button>
-        <button class="nav-btn" type="button" data-view="attendance">Attendance</button>
-        <button class="nav-btn" type="button" data-view="dailyregister">Daily Register</button>
-        <button class="nav-btn" type="button" data-view="expenses">Expenses</button>
-        <button class="nav-btn" type="button" data-view="staff">Staff &amp; Salary</button>
+        <button class="nav-btn" type="button" data-view="staff">Staff &amp; Expenses</button>
+        <button class="nav-btn" type="button" data-view="leads">Leads &amp; Enquiries</button>
+        <button class="nav-btn" type="button" data-view="applications">Applications</button>
         <button class="nav-btn" type="button" data-view="reports">Reports</button>
-        <button class="nav-btn" type="button" data-view="settings">Gym Info</button>
+        <details class="nav-secondary">
+          <summary>More tools</summary>
+          <button class="nav-btn" type="button" data-view="plans">Membership Plans</button>
+          <button class="nav-btn" type="button" data-view="website">Website Content</button>
+          <button class="nav-btn" type="button" data-view="attendance">Attendance</button>
+          <button class="nav-btn" type="button" data-view="dailyregister">Daily Register</button>
+          <button class="nav-btn" type="button" data-view="expenses">Expenses</button>
+          <button class="nav-btn" type="button" data-view="settings">Gym Info &amp; Settings</button>
+        </details>
       </nav>
       <div class="sidebar-footer">
         <a class="side-link" href="/" target="_blank" rel="noopener noreferrer">View Website <span aria-hidden="true">↗</span></a>
@@ -57,7 +61,7 @@
     <main id="main">
       <header id="topbar">
         <button id="menuToggle" class="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="sidebar"><span></span><span></span><span></span></button>
-        <h2 id="viewTitle">Dashboard</h2>
+        <div class="topbar-brand"><span class="topbar-eyebrow">IRONX FITNESS CLUB</span><h2 id="viewTitle">Dashboard</h2></div>
         <span id="userInfo"></span>
       </header>
       <section id="content" aria-live="polite"></section>

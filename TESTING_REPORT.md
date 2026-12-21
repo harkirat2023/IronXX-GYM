@@ -8,7 +8,7 @@ Run from the repository root:
 node --test tests/*.test.mjs
 ```
 
-Latest verified result: **153 passed, 0 failed**. Tests cover Firebase Admin parsing, auth/owner claim enforcement, rules/configuration, public content and lead handlers, membership services and frontend source expectations. They use local fakes and do not prove production Firebase/Netlify connectivity.
+Latest verified result after the no-Storage change: **152 passed, 0 failed**. Tests cover Firebase Admin parsing, auth/owner claim enforcement, rules/configuration, public content and lead handlers, membership services and frontend source expectations. They use local fakes and do not prove production Firebase/Netlify connectivity.
 
 JavaScript syntax check (PowerShell):
 

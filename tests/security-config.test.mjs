@@ -112,25 +112,13 @@ test('Firestore rules cover every collection with the intended owner/deny policy
   }
 });
 
-test('Storage rules restrict every path to the strict owner claim', () => {
-  const rules = read('storage.rules');
-  assert.match(rules, /rules_version\s*=\s*'2';/);
-  assert.match(rules, /service firebase\.storage\s*\{/);
-  assert.match(rules, /function isOwner\(\)\s*\{\s*return request\.auth != null\s*&& request\.auth\.token\.owner == true;\s*\}/);
-  const blocks = parseRuleBlocks(rules);
-  assert.ok(blocks.has('{allPaths=**}'), 'storage rules must match all paths');
-  assert.deepEqual(allowsIn(blocks.get('{allPaths=**}')), [
-    { actions: ['read', 'write'], condition: 'isOwner()' },
-  ]);
-  assert.equal([...rules.matchAll(/allow\s+/g)].length, 1, 'no additional public storage allow rules');
-  assert.equal(/allow\s+(read|write)[^;]*if\s+true/.test(rules), false);
-  assert.equal(rules.includes('request.resource'), false);
-});
-
-test('firebase.json deploys both Firestore and Storage rules', () => {
+test('Firebase deploy configuration requires Firestore only and frontend has no Storage dependency', () => {
   const config = JSON.parse(read('firebase.json'));
   assert.equal(config.firestore.rules, 'firestore.rules');
-  assert.equal(config.storage.rules, 'storage.rules');
+  assert.equal(Object.hasOwn(config, 'storage'), false);
+  assert.doesNotMatch(read('dashboard.html'), /firebase-storage/);
+  assert.doesNotMatch(read('js/app.js'), /firebase\.storage\(|storage\.ref\(/);
+  assert.doesNotMatch(read('js/firebase-config.js'), /storageBucket/);
 });
 
 test('netlify.toml keeps API routing and blocks repository internals from static serving', () => {

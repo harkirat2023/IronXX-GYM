@@ -9,7 +9,7 @@
 
 ## Rules and operational controls
 
-`firestore.rules` permits owner access to operational collections, owner reads and server-only writes for membership history, and denies backend bookkeeping collections and all unmatched paths. `storage.rules` currently grants the owner claim access to every Storage path. Deploy using `firebase deploy --only firestore:rules,storage`.
+`firestore.rules` permits owner access to operational collections, owner reads and server-only writes for membership history, and denies backend bookkeeping collections and all unmatched paths. The app does not initialize or deploy Firebase Storage. Deploy using `firebase deploy --only firestore:rules --project ironxx-gym`.
 
 Grant/remove claims only through `scripts/set-owner-claim.js`; protect `FIREBASE_SERVICE_ACCOUNT`. Rotate a service account key in Google Cloud/Firebase if exposed, update Netlify, then revoke/delete the old key. Configure public endpoint origin restrictions and production secrets in Netlify.
 

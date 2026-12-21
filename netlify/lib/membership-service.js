@@ -107,21 +107,6 @@ function normalizePaymentMethod(value) {
   return method;
 }
 
-function optionalHttpUrl(value, label, field) {
-  const raw = String(value == null ? '' : value).trim();
-  if (!raw) return '';
-  if (raw.length > 1500) {
-    throw fail(400, 'INVALID_URL', `${label} is too long.`, { fields: { [field]: `${label} is too long.` } });
-  }
-  try {
-    const url = new URL(raw);
-    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) throw new Error('bad');
-    return url.href;
-  } catch (_) {
-    throw fail(400, 'INVALID_URL', `${label} must be a valid http(s) URL.`, { fields: { [field]: `Enter a valid ${label.toLowerCase()}.` } });
-  }
-}
-
 function snapshotDocs(snap) {
   return snap && Array.isArray(snap.docs) ? snap.docs : [];
 }
@@ -212,7 +197,6 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
     const joiningDate = optionalDate(input.joiningDate, 'Joining date', 'joiningDate') || dateToday;
     const address = cleanMultiline(input.address, 300);
     const notes = cleanMultiline(input.notes, 1000);
-    const photoURL = optionalHttpUrl(input.photoURL, 'Photo URL', 'photoURL');
     const planId = requireDocId(input.planId, 'planId', 'Membership plan');
     const startDate = requireDate(input.startDate, 'Start date', 'startDate');
     const idempotencyKey = requireIdempotencyKey(input.idempotencyKey);
@@ -331,7 +315,6 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         amountPaid,
         pendingBalance: roundMoney(Math.max(0, totalFee - amountPaid)),
         notes,
-        photoURL,
         currentPeriodId: periodRef.id,
         membershipStatus: period.membershipStatus,
         createdAt: nowIso,
@@ -725,7 +708,6 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         amountPaid,
         pendingBalance: roundMoney(Math.max(0, amount - amountPaid)),
         notes: `Converted from lead${lead.source ? ` (${cleanSingleLine(lead.source, 40)})` : ''}`,
-        photoURL: '',
         currentPeriodId: periodRef.id,
         membershipStatus: period.membershipStatus,
         createdAt: nowIso,

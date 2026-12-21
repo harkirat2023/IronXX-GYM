@@ -105,7 +105,6 @@ test('createMember creates member, first period, payment, index and idempotency 
     joiningDate: '2026-12-21',
     address: 'Batala, Punjab',
     notes: 'First <script> note',
-    photoURL: 'https://example.com/photo.jpg',
     totalFee: undefined,
   }));
 
@@ -137,7 +136,6 @@ test('createMember creates member, first period, payment, index and idempotency 
   assert.equal(member.pendingBalance, 0);
   assert.equal(member.currentPeriodId, res.periodId);
   assert.equal(member.membershipStatus, 'Active');
-  assert.equal(member.photoURL, 'https://example.com/photo.jpg');
   assert.equal(member.createdAt, '2026-12-21T10:00:00.000Z');
   assert.equal('inactive' in member, false);
 
@@ -289,8 +287,6 @@ test('createMember rejects invalid input and leaves the database untouched', asy
     [{ ...createInput(), memberId: 'M0100', paymentMethod: 'Bitcoin' }, 400, 'INVALID_PAYMENT_METHOD'],
     [{ ...createInput(), memberId: 'M0100', idempotencyKey: 'short' }, 400, 'INVALID_IDEMPOTENCY_KEY'],
     [{ ...createInput(), memberId: 'M0100', idempotencyKey: 'bad key with spaces' }, 400, 'INVALID_IDEMPOTENCY_KEY'],
-    [{ ...createInput(), memberId: 'M0100', photoURL: 'javascript:alert(1)' }, 400, 'INVALID_URL'],
-    [{ ...createInput(), memberId: 'M0100', photoURL: 'https://user:pass@example.com/x.jpg' }, 400, 'INVALID_URL'],
   ];
 
   for (const [input, status, code] of cases) {
