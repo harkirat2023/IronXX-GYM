@@ -1,0 +1,48 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Owner-only access is enforced by a server-signed Firebase custom claim.
+    // Clients can never set `owner` themselves; only scripts/set-owner-claim.js
+    // (Firebase Admin SDK) can assign it. Missing/false/non-boolean claims fail.
+    function isOwner() {
+      return request.auth != null
+        && request.auth.token.owner == true;
+    }
+
+    // ---- Owner-managed operational collections (dashboard reads/writes) ----
+    match /members/{doc} { allow read, write: if isOwner(); }
+    match /plans/{doc} { allow read, write: if isOwner(); }
+    match /payments/{doc} { allow read, write: if isOwner(); }
+    match /attendance/{doc} { allow read, write: if isOwner(); }
+    match /expenses/{doc} { allow read, write: if isOwner(); }
+    match /staff/{doc} { allow read, write: if isOwner(); }
+    match /salaryPayments/{doc} { allow read, write: if isOwner(); }
+    match /leads/{doc} { allow read, write: if isOwner(); }
+    match /gymInfo/{doc} { allow read, write: if isOwner(); }
+    match /siteContent/{doc} { allow read, write: if isOwner(); }
+    match /staffAttendance/{doc} { allow read, write: if isOwner(); }
+    match /staffTasks/{doc} { allow read, write: if isOwner(); }
+    match /reminders/{doc} { allow read, write: if isOwner(); }
+
+    // ---- Backend-only logs: owner can read, only Admin SDK (functions) writes ----
+    match /conversations/{doc} { allow read: if isOwner(); allow write: if false; }
+    match /aiLogs/{doc} { allow read: if isOwner(); allow write: if false; }
+
+    // ---- Membership history: written only by trusted Netlify Functions ----
+    match /membershipPeriods/{doc} {
+      allow read: if isOwner();
+      allow write: if false;
+    }
+
+    // ---- Backend-only bookkeeping collections (no client access) ----
+    match /memberIdIndex/{doc} { allow read, write: if false; }
+    match /membershipOperationKeys/{doc} { allow read, write: if false; }
+    match /leadRateLimits/{doc} { allow read, write: if false; }
+    match /leadDedupe/{doc} { allow read, write: if false; }
+
+    // ---- Default deny for every other path/collection ----
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

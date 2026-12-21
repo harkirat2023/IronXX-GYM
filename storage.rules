@@ -1,0 +1,16 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Only the owner (server-signed custom claim `owner === true`) may read or
+    // write gym files such as member photos. Unauthenticated and non-owner
+    // accounts are denied. Admin SDK / Netlify Functions bypass these rules.
+    function isOwner() {
+      return request.auth != null
+        && request.auth.token.owner == true;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if isOwner();
+    }
+  }
+}

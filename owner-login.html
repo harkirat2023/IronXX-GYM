@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Owner Login | IRONX FITNESS CLUB</title>
+  <meta name="description" content="Secure owner login for the IRONX FITNESS CLUB gym management dashboard.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#070707">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/auth.css">
+  <!-- Firebase SDK (compat) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
+</head>
+<body class="auth-page">
+  <a class="auth-skip" href="#loginForm">Skip to login form</a>
+  <div class="auth-glow" aria-hidden="true"></div>
+
+  <main class="auth-shell">
+    <section class="auth-showcase" aria-label="IRONX FITNESS CLUB">
+      <div class="auth-showcase__bg" aria-hidden="true"></div>
+      <a class="auth-brand" href="/" aria-label="IRONX Fitness Club – back to website">
+        <span class="auth-brand__mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2Z" fill="currentColor"/></svg>
+        </span>
+        <span class="auth-brand__text"><strong>IRON<span>X</span></strong><small>Fitness Club</small></span>
+      </a>
+
+      <div class="auth-showcase__copy">
+        <p class="auth-eyebrow">Owner access <span></span> Batala, Punjab</p>
+        <h1>Run your club.<br><span>Own the numbers.</span></h1>
+        <p>Sign in to manage members, membership plans, payments, attendance and website enquiries from one dashboard.</p>
+      </div>
+
+      <ul class="auth-points">
+        <li><span aria-hidden="true">01</span>Members, payments &amp; pending balances</li>
+        <li><span aria-hidden="true">02</span>Plans, attendance, expenses &amp; staff</li>
+        <li><span aria-hidden="true">03</span>Website enquiries &amp; public content</li>
+      </ul>
+
+      <p class="auth-showcase__foot">IRONX FITNESS CLUB <span></span> Unisex Gym</p>
+    </section>
+
+    <section class="auth-panel" aria-labelledby="loginTitle">
+      <div class="auth-card">
+        <p class="auth-tag">Secure area</p>
+        <h2 id="loginTitle">Owner Login</h2>
+        <p class="auth-sub">Use your authorised gym owner account to open the dashboard.</p>
+
+        <div class="auth-alert" id="authError" role="alert" hidden></div>
+
+        <form id="loginForm" novalidate>
+          <div class="auth-field">
+            <label for="loginEmail">Email address</label>
+            <div class="auth-input">
+              <svg class="auth-input__icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>
+              <input id="loginEmail" name="email" type="email" autocomplete="username" inputmode="email" placeholder="owner@example.com" maxlength="254" required aria-describedby="loginEmailError">
+            </div>
+            <p class="auth-field__error" id="loginEmailError"></p>
+          </div>
+
+          <div class="auth-field">
+            <label for="loginPassword">Password</label>
+            <div class="auth-input">
+              <svg class="auth-input__icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+              <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" maxlength="128" required aria-describedby="loginPasswordError">
+              <button class="auth-toggle" id="togglePassword" type="button" aria-label="Show password" aria-pressed="false">Show</button>
+            </div>
+            <p class="auth-field__error" id="loginPasswordError"></p>
+          </div>
+
+          <button class="auth-submit" id="loginSubmit" type="submit">
+            <span class="auth-submit__label">Sign in to dashboard</span>
+            <span class="auth-spinner" aria-hidden="true"></span>
+            <svg class="auth-submit__icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </button>
+        </form>
+
+        <p class="auth-help">Accounts are created by the gym owner in Firebase Authentication. There is no public sign-up. If you forgot your password, reset it from the Firebase Console.</p>
+
+        <a class="auth-back" href="/">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>
+          Back to website
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <script src="js/auth.js" type="module"></script>
+</body>
+</html>

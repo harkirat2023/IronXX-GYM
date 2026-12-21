@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Netlify / Firebase local state
+.netlify/
+.firebase/
+
+# Environment files and secrets — never commit
+.env
+.env.*
+*.local
+service-account*.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+
+# Test / tooling artefacts
+coverage/
+*.log
+npm-debug.log*
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

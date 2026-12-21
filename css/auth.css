@@ -1,0 +1,617 @@
+/* ==========================================================================
+   IRONX FITNESS CLUB — Owner Login
+   Black / charcoal / gold split-screen sign-in page.
+   ========================================================================== */
+
+:root {
+  --a-black: #070707;
+  --a-ink: #0b0b0d;
+  --a-panel: #111114;
+  --a-panel-2: #17171b;
+  --a-cream: #f5f1e8;
+  --a-muted: #a6a198;
+  --a-dim: #7f7a72;
+  --a-gold: #d4af37;
+  --a-gold-bright: #f2d06b;
+  --a-line: rgba(255, 255, 255, 0.09);
+  --a-line-gold: rgba(212, 175, 55, 0.35);
+  --a-danger: #ff7a6b;
+  --a-danger-bg: rgba(255, 122, 107, 0.1);
+  --a-ease: cubic-bezier(0.22, 0.7, 0.2, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  min-height: 100%;
+  background: var(--a-black);
+}
+
+body.auth-page {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--a-black);
+  color: var(--a-cream);
+  font-family: 'Manrope', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.auth-skip {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+}
+
+.auth-skip:focus {
+  left: 16px;
+  top: 16px;
+  z-index: 20;
+  padding: 10px 16px;
+  background: var(--a-gold);
+  color: #000;
+  border-radius: 8px;
+  font-weight: 700;
+}
+
+.auth-glow {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(60rem 36rem at 12% 12%, rgba(212, 175, 55, 0.12), transparent 60%),
+    radial-gradient(46rem 30rem at 92% 88%, rgba(212, 175, 55, 0.07), transparent 62%);
+}
+
+.auth-shell {
+  position: relative;
+  z-index: 1;
+  width: min(1120px, calc(100% - 48px));
+  margin: 32px auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  min-height: min(680px, calc(100vh - 64px));
+  background: var(--a-panel);
+  border: 1px solid var(--a-line);
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow: 0 40px 90px rgba(0, 0, 0, 0.55);
+}
+
+/* ---------- Showcase ---------- */
+
+.auth-showcase {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 36px;
+  padding: 44px 46px;
+  isolation: isolate;
+  border-right: 1px solid var(--a-line);
+}
+
+.auth-showcase__bg {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: url('../assets/images/cta-gym.jpg') center / cover no-repeat;
+  filter: saturate(0.7) contrast(1.05);
+  transform: scale(1.02);
+}
+
+.auth-showcase::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(160deg, rgba(7, 7, 7, 0.9) 0%, rgba(7, 7, 7, 0.76) 46%, rgba(7, 7, 7, 0.94) 100%),
+    linear-gradient(to top, rgba(7, 7, 7, 0.96) 0%, transparent 55%);
+}
+
+.auth-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  align-self: flex-start;
+  text-decoration: none;
+  color: var(--a-cream);
+}
+
+.auth-brand__mark {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: linear-gradient(140deg, var(--a-gold-bright), var(--a-gold));
+  color: #0a0a0a;
+  box-shadow: 0 10px 26px rgba(212, 175, 55, 0.28);
+}
+
+.auth-brand__text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1;
+}
+
+.auth-brand__text strong {
+  font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.auth-brand__text strong span {
+  color: var(--a-gold);
+}
+
+.auth-brand__text small {
+  margin-top: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.26em;
+  text-transform: uppercase;
+  color: var(--a-muted);
+}
+
+.auth-eyebrow {
+  margin: 0 0 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--a-gold-bright);
+}
+
+.auth-eyebrow span,
+.auth-showcase__foot span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--a-gold);
+}
+
+.auth-showcase__copy h1 {
+  margin: 0 0 16px;
+  font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  font-size: clamp(42px, 5.2vw, 68px);
+  font-weight: 800;
+  line-height: 0.98;
+  letter-spacing: 0.005em;
+  text-transform: uppercase;
+}
+
+.auth-showcase__copy h1 span {
+  color: var(--a-gold-bright);
+}
+
+.auth-showcase__copy p:last-child {
+  margin: 0;
+  max-width: 40ch;
+  color: rgba(245, 241, 232, 0.78);
+  font-size: 15px;
+}
+
+.auth-points {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.auth-points li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  background: rgba(7, 7, 7, 0.5);
+  backdrop-filter: blur(8px);
+  font-size: 13.5px;
+  color: rgba(245, 241, 232, 0.9);
+}
+
+.auth-points li span {
+  flex: 0 0 auto;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--a-gold);
+}
+
+.auth-showcase__foot {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--a-dim);
+}
+
+/* ---------- Login panel ---------- */
+
+.auth-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 44px 42px;
+  background:
+    radial-gradient(36rem 24rem at 100% 0%, rgba(212, 175, 55, 0.08), transparent 60%),
+    var(--a-panel);
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 380px;
+}
+
+.auth-tag {
+  margin: 0 0 14px;
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border: 1px solid var(--a-line-gold);
+  border-radius: 999px;
+  background: rgba(212, 175, 55, 0.08);
+  color: var(--a-gold-bright);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+.auth-card h2 {
+  margin: 0 0 8px;
+  font-family: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+  font-size: 42px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+
+.auth-sub {
+  margin: 0 0 26px;
+  color: var(--a-muted);
+  font-size: 14.5px;
+}
+
+.auth-alert {
+  margin: 0 0 18px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 122, 107, 0.35);
+  border-radius: 10px;
+  background: var(--a-danger-bg);
+  color: #ffb3a8;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.auth-alert[hidden] {
+  display: none;
+}
+
+.auth-field {
+  margin-bottom: 16px;
+}
+
+.auth-field label {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--a-muted);
+}
+
+.auth-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.auth-input__icon {
+  position: absolute;
+  left: 14px;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--a-dim);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transition: stroke 0.2s;
+}
+
+.auth-input input {
+  width: 100%;
+  height: 52px;
+  padding: 0 16px 0 44px;
+  border: 1px solid var(--a-line);
+  border-radius: 12px;
+  background: var(--a-panel-2);
+  color: var(--a-cream);
+  font-family: inherit;
+  font-size: 15px;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+}
+
+.auth-input input::placeholder {
+  color: #6c6861;
+}
+
+.auth-input input:focus {
+  border-color: var(--a-gold);
+  background: #1b1b20;
+  box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.18);
+}
+
+.auth-input:focus-within .auth-input__icon {
+  stroke: var(--a-gold-bright);
+}
+
+#loginPassword {
+  padding-right: 68px;
+}
+
+.auth-toggle {
+  position: absolute;
+  right: 8px;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--a-gold-bright);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.auth-toggle:hover {
+  background: rgba(212, 175, 55, 0.12);
+}
+
+.auth-toggle:focus-visible,
+.auth-submit:focus-visible,
+.auth-back:focus-visible,
+.auth-brand:focus-visible {
+  outline: 2px solid var(--a-gold-bright);
+  outline-offset: 3px;
+}
+
+.auth-field.has-error .auth-input input {
+  border-color: rgba(255, 122, 107, 0.7);
+}
+
+.auth-field__error {
+  min-height: 0;
+  margin: 6px 0 0;
+  color: #ffb3a8;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.auth-field__error:empty {
+  display: none;
+}
+
+.auth-submit {
+  position: relative;
+  width: 100%;
+  height: 54px;
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(140deg, var(--a-gold-bright), var(--a-gold));
+  color: #0a0a0a;
+  font-family: inherit;
+  font-size: 14.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  box-shadow: 0 14px 30px rgba(212, 175, 55, 0.22);
+  transition: transform 0.2s var(--a-ease), box-shadow 0.2s, filter 0.2s;
+}
+
+.auth-submit:hover:not(:disabled) {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+  box-shadow: 0 18px 36px rgba(212, 175, 55, 0.3);
+}
+
+.auth-submit:disabled {
+  cursor: progress;
+  opacity: 0.88;
+}
+
+.auth-submit__icon {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.auth-spinner {
+  display: none;
+  width: 18px;
+  height: 18px;
+  border: 2.5px solid rgba(10, 10, 10, 0.25);
+  border-top-color: #0a0a0a;
+  border-radius: 50%;
+  animation: auth-spin 0.7s linear infinite;
+}
+
+.auth-submit.is-loading .auth-spinner {
+  display: inline-block;
+}
+
+.auth-submit.is-loading .auth-submit__icon {
+  display: none;
+}
+
+@keyframes auth-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.auth-help {
+  margin: 20px 0 0;
+  padding-top: 18px;
+  border-top: 1px solid var(--a-line);
+  color: var(--a-dim);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.auth-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  color: var(--a-cream);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: color 0.2s;
+}
+
+.auth-back svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--a-gold);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.2s var(--a-ease);
+}
+
+.auth-back:hover {
+  color: var(--a-gold-bright);
+}
+
+.auth-back:hover svg {
+  transform: translateX(-3px);
+}
+
+/* ---------- Responsive ---------- */
+
+@media (max-width: 920px) {
+  .auth-shell {
+    grid-template-columns: 1fr;
+    min-height: 0;
+    width: min(560px, calc(100% - 32px));
+    margin: 24px auto;
+  }
+
+  .auth-showcase {
+    padding: 30px 28px 26px;
+    gap: 22px;
+    border-right: 0;
+    border-bottom: 1px solid var(--a-line);
+  }
+
+  .auth-showcase__copy h1 {
+    font-size: clamp(36px, 9vw, 48px);
+  }
+
+  .auth-points {
+    display: none;
+  }
+
+  .auth-panel {
+    padding: 30px 28px 34px;
+  }
+
+  .auth-card {
+    max-width: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .auth-shell {
+    width: 100%;
+    margin: 0;
+    border-radius: 0;
+    border-left: 0;
+    border-right: 0;
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+
+  .auth-showcase {
+    padding: 24px 20px 22px;
+  }
+
+  .auth-showcase__copy p:last-child {
+    font-size: 14px;
+  }
+
+  .auth-panel {
+    padding: 26px 20px 32px;
+    align-items: flex-start;
+  }
+
+  .auth-card h2 {
+    font-size: 36px;
+  }
+
+  .auth-input input {
+    height: 54px;
+    font-size: 16px; /* prevents iOS zoom on focus */
+  }
+
+  .auth-submit {
+    height: 56px;
+    font-size: 16px;
+  }
+
+  .auth-toggle {
+    height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

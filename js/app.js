@@ -1,0 +1,2625 @@
+/* IRONX FITNESS CLUB — Owner dashboard (Firebase compat SDK, ES module) */
+import { firebaseConfig } from './firebase-config.js';
+import {
+  todayInIst,
+  addDaysIso,
+  calculateExpiryDate,
+  daysRemaining,
+  deriveMemberStatus,
+  deriveMembershipStatus,
+  computePaymentStatus,
+  suggestRenewalStartDate,
+} from './membership.js';
+
+const IST_TZ = 'Asia/Kolkata';
+const LOGIN_URL = '/owner-login';
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+const content = () => $('#content');
+
+let auth = null;
+let db = null;
+let storage = null;
+let currentView = 'dashboard';
+let shellReady = false;
+let lastFocusedEl = null;
+let activeCameraStream = null;
+let ownerDenied = false;
+
+/* --------------------------------------------------------------------------
+   Safe output + formatting helpers
+   -------------------------------------------------------------------------- */
+
+const ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+/** Escape a value for HTML text or a quoted attribute. */
+function esc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ESCAPE_MAP[ch]);
+}
+
+/** Escape text and keep line breaks inside HTML. */
+function escLines(value) {
+  return esc(value).replace(/\r?\n/g, '<br>');
+}
+
+/** Allow only http(s) URLs or root-relative paths (for href/src attributes). */
+function safeUrl(value) {
+  const raw = String(value == null ? '' : value).trim();
+  if (!raw || raw.length > 1500) return '';
+  if (/^\/(?!\/)/.test(raw)) return raw.replace(/["'<>\\\s]/g, '');
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+    if (url.username || url.password) return '';
+    return url.href;
+  } catch (_) {
+    return '';
+  }
+}
+
+function cleanText(value, max) {
+  return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function cleanMultiline(value, max) {
+  return String(value == null ? '' : value)
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, max);
+}
+
+function optionList(values, selected) {
+  return values
+    .map((value) => `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(value)}</option>`)
+    .join('');
+}
+
+function money(n) { return '₹' + Number(n || 0).toLocaleString('en-IN'); }
+
+/** Today's date (YYYY-MM-DD) in the gym's timezone (Asia/Kolkata). */
+function today() {
+  return todayInIst(new Date());
+}
+
+function currentMonth() { return today().slice(0, 7); }
+
+/** Random request key used to make membership/payment writes idempotent. */
+function randomKey() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  } catch (_) { /* fall through */ }
+  return 'k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+}
+
+/** Format a date-only string (DD-MM-YYYY) or an ISO timestamp (in IST). */
+function fmtDate(value) {
+  if (!value) return '';
+  const s = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s.slice(8, 10)}-${s.slice(5, 7)}-${s.slice(0, 4)}`;
+  const d = new Date(s);
+  if (isNaN(d)) return s;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: IST_TZ, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(d);
+  const map = {};
+  parts.forEach((part) => { map[part.type] = part.value; });
+  return `${map.day}-${map.month}-${map.year}`;
+}
+
+/** Format an ISO timestamp as DD-MM-YYYY, hh:mm am/pm in IST. */
+function fmtDateTime(value) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (isNaN(d)) return String(value);
+  const time = new Intl.DateTimeFormat('en-IN', {
+    timeZone: IST_TZ, hour: '2-digit', minute: '2-digit', hour12: true,
+  }).format(d);
+  return `${fmtDate(value)}, ${time}`;
+}
+
+function memberStatusBadge(member) {
+  const status = deriveMemberStatus(member, today());
+  return statusBadge(status);
+}
+
+function statusBadge(status) {
+  const cls = String(status || 'Inactive').toLowerCase().replace(/\s+/g, '-');
+  return `<span class="badge badge--${esc(cls)}">${esc(status)}</span>`;
+}
+
+function paymentStatusBadge(status) {
+  const cls = String(status || 'Pending').toLowerCase();
+  return `<span class="badge badge--${esc(cls)}">${esc(status)}</span>`;
+}
+
+/** Call an owner-only Netlify Function with the current Firebase ID token. */
+async function authorizedPost(path, payload) {
+  const user = auth && auth.currentUser;
+  if (!user) {
+    const err = new Error('Your session has expired. Please sign in again.');
+    err.status = 401;
+    err.code = 'NOT_SIGNED_IN';
+    throw err;
+  }
+  const token = await user.getIdToken();
+  let res;
+  try {
+    res = await fetch(path, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token,
+      },
+      body: JSON.stringify(payload || {}),
+    });
+  } catch (_) {
+    const err = new Error('Network error. Check your internet connection and try again.');
+    err.status = 0;
+    err.code = 'NETWORK_ERROR';
+    throw err;
+  }
+  let data = {};
+  try { data = await res.json(); } catch (_) { data = {}; }
+  if (!res.ok) {
+    const err = new Error(data && data.error ? String(data.error) : 'The request could not be completed.');
+    err.status = res.status;
+    err.code = data && data.code ? String(data.code) : `HTTP_${res.status}`;
+    if (data && data.fields) err.fields = data.fields;
+    if (data && data.minStartDate) err.minStartDate = data.minStartDate;
+    throw err;
+  }
+  return data;
+}
+
+function friendlyError(err, fallback) {
+  const code = err && typeof err.code === 'string' ? err.code : '';
+  if (err && typeof err.status === 'number' && err.status > 0) {
+    if (err.status === 401) return 'Your session has expired. Please sign in again.';
+    if (err.status === 403) return 'Owner access is required to do that.';
+    if (err.status === 429) return 'Too many requests. Please wait a moment and try again.';
+    if (err.message) return err.message;
+  }
+  if (code === 'permission-denied') return 'Your account does not have permission to do that.';
+  if (code === 'unauthenticated') return 'Your session has expired. Please sign in again.';
+  if (code === 'unavailable' || code === 'failed-precondition' || code === 'deadline-exceeded') {
+    return 'The service is temporarily unavailable. Check your connection and try again.';
+  }
+  return fallback || 'Something went wrong. Please try again.';
+}
+
+function toast(message) {
+  const el = $('#toast');
+  if (!el) return;
+  el.textContent = String(message == null ? '' : message);
+  el.classList.add('show');
+  clearTimeout(toast._timer);
+  toast._timer = setTimeout(() => el.classList.remove('show'), 3400);
+}
+
+/* --------------------------------------------------------------------------
+   Modal helpers
+   -------------------------------------------------------------------------- */
+
+function showModal(html) {
+  const modal = $('#modal');
+  const body = $('#modalBody');
+  if (!modal || !body) return;
+  lastFocusedEl = document.activeElement;
+  body.innerHTML = html;
+  modal.classList.remove('hidden');
+  const first = body.querySelector('input:not([type="hidden"]), select, textarea, button');
+  if (first && typeof first.focus === 'function') {
+    try { first.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+  }
+}
+
+function closeModal() {
+  const modal = $('#modal');
+  const body = $('#modalBody');
+  if (activeCameraStream) {
+    try { activeCameraStream.getTracks().forEach((track) => track.stop()); } catch (_) { /* ignore */ }
+    activeCameraStream = null;
+  }
+  if (!modal || modal.classList.contains('hidden')) return;
+  modal.classList.add('hidden');
+  if (body) body.innerHTML = '';
+  if (lastFocusedEl && document.contains(lastFocusedEl) && typeof lastFocusedEl.focus === 'function') {
+    try { lastFocusedEl.focus({ preventScroll: true }); } catch (_) { /* ignore */ }
+  }
+  lastFocusedEl = null;
+}
+
+/** Delegate clicks on buttons carrying data-action + data-id inside root. */
+function bindActions(root, handler) {
+  if (!root) return;
+  root.addEventListener('click', async (event) => {
+    const btn = event.target.closest('button[data-action]');
+    if (!btn || btn.disabled || !root.contains(btn)) return;
+    try {
+      await handler(btn.dataset.action, btn.dataset.id, btn);
+    } catch (err) {
+      console.error('Dashboard action failed:', btn.dataset.action, err && err.code);
+      toast(friendlyError(err, 'Action failed. Please try again.'));
+    }
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Mobile menu + shell
+   -------------------------------------------------------------------------- */
+
+function setMenu(open) {
+  const sidebar = $('#sidebar');
+  const toggle = $('#menuToggle');
+  if (!sidebar || !toggle) return;
+  sidebar.classList.toggle('open', Boolean(open));
+  toggle.setAttribute('aria-expanded', String(Boolean(open)));
+  toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+}
+
+function bindShell() {
+  const modalClose = $('#modalClose');
+  if (modalClose) modalClose.addEventListener('click', closeModal);
+  const modal = $('#modal');
+  if (modal) {
+    modal.addEventListener('click', (event) => { if (event.target === modal) closeModal(); });
+  }
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && modal && !modal.classList.contains('hidden')) closeModal();
+  });
+
+  const logoutBtn = $('#logoutBtn');
+  if (logoutBtn) {
+    logoutBtn.addEventListener('click', async () => {
+      logoutBtn.disabled = true;
+      try { await auth.signOut(); } catch (_) { /* redirect anyway */ }
+      window.location.replace(LOGIN_URL);
+    });
+  }
+
+  const menuToggle = $('#menuToggle');
+  if (menuToggle) {
+    menuToggle.addEventListener('click', () => {
+      const sidebar = $('#sidebar');
+      setMenu(!(sidebar && sidebar.classList.contains('open')));
+    });
+  }
+  const mobileQuery = window.matchMedia('(min-width: 769px)');
+  const onWide = (event) => { if (event.matches) setMenu(false); };
+  if (typeof mobileQuery.addEventListener === 'function') mobileQuery.addEventListener('change', onWide);
+  else if (typeof mobileQuery.addListener === 'function') mobileQuery.addListener(onWide);
+
+  $$('.nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setMenu(false);
+      loadView(btn.dataset.view);
+    });
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Auth guard + view routing
+   -------------------------------------------------------------------------- */
+
+function bindAuth() {
+  auth.onAuthStateChanged(async (user) => {
+    const loader = $('#authLoader');
+    const shell = $('#appShell');
+    if (!user) {
+      if (shell) shell.classList.remove('active');
+      if (loader) loader.hidden = false;
+      window.location.replace(ownerDenied ? `${LOGIN_URL}?error=not-owner` : LOGIN_URL);
+      return;
+    }
+
+    // Verify the server-signed owner claim before loading any gym data.
+    let owner = false;
+    try {
+      const tokenResult = await user.getIdTokenResult(true);
+      owner = Boolean(tokenResult && tokenResult.claims && tokenResult.claims.owner === true);
+    } catch (err) {
+      console.error('Token claim check failed:', err && err.code);
+    }
+    if (!owner) {
+      ownerDenied = true;
+      if (shell) shell.classList.remove('active');
+      if (loader) loader.hidden = false;
+      const text = $('#authLoaderText');
+      if (text) text.textContent = 'This account is not authorised for owner access.';
+      try { await auth.signOut(); } catch (_) { /* ignore */ }
+      window.location.replace(`${LOGIN_URL}?error=not-owner`);
+      return;
+    }
+
+    if (loader) loader.hidden = true;
+    if (shell) shell.classList.add('active');
+    const userInfo = $('#userInfo');
+    if (userInfo) userInfo.textContent = user.email || 'Signed in';
+    if (!shellReady) {
+      shellReady = true;
+      loadView('dashboard');
+    }
+  }, (err) => {
+    const text = $('#authLoaderText');
+    if (text) text.textContent = 'We could not verify your session. Check your connection and reload the page.';
+    const spinner = $('.auth-loader__spinner');
+    if (spinner) spinner.hidden = true;
+    console.error('Auth state error:', err && err.code);
+  });
+}
+
+const VIEW_TITLES = {
+  dashboard: 'Dashboard',
+  members: 'Members',
+  leads: 'Leads & Enquiries',
+  plans: 'Membership Plans',
+  website: 'Website Content',
+  payments: 'Payments',
+  attendance: 'Attendance',
+  dailyregister: 'Daily Register',
+  expenses: 'Expenses',
+  staff: 'Staff & Salary',
+  reports: 'Reports',
+  settings: 'Gym Info',
+};
+
+function loadView(view) {
+  currentView = view;
+  $$('.nav-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.view === view));
+  const title = $('#viewTitle');
+  if (title) title.textContent = VIEW_TITLES[view] || view;
+  renderView(view);
+}
+
+async function renderView(view) {
+  const c = $('#content');
+  if (!c) return;
+  c.innerHTML = '<p class="loading-note">Loading…</p>';
+  try {
+    switch (view) {
+      case 'dashboard': await renderDashboard(); break;
+      case 'members': await renderMembers(); break;
+      case 'leads': await renderLeads(); break;
+      case 'plans': await renderPlans(); break;
+      case 'website': await renderWebsite(); break;
+      case 'payments': await renderPayments(); break;
+      case 'attendance': await renderAttendance(); break;
+      case 'dailyregister': await renderDailyRegister(); break;
+      case 'expenses': await renderExpenses(); break;
+      case 'staff': await renderStaff(); break;
+      case 'reports': await renderReports(); break;
+      case 'settings': await renderSettings(); break;
+      default: c.innerHTML = '<div class="card"><h3>Page not found</h3><p>Choose a section from the menu.</p></div>';
+    }
+  } catch (err) {
+    console.error('View render failed:', view, err && err.code);
+    c.innerHTML = `<div class="card">
+      <h3>Could not load this page</h3>
+      <p class="error-text">${esc(friendlyError(err, 'Something went wrong while loading data. Check your connection and try again.'))}</p>
+      <button class="btn btn-gold" id="retryViewBtn" type="button" style="max-width:220px;margin-top:10px">Try again</button>
+    </div>`;
+    const retry = $('#retryViewBtn');
+    if (retry) retry.addEventListener('click', () => renderView(view));
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Dashboard overview
+   -------------------------------------------------------------------------- */
+
+async function renderDashboard() {
+  const [membersSnap, leadsSnap, attSnap, paymentsSnap, expSnap] = await Promise.all([
+    db.collection('members').get(),
+    db.collection('leads').get(),
+    db.collection('attendance').where('date', '==', today()).get(),
+    db.collection('payments').get(),
+    db.collection('expenses').get(),
+  ]);
+
+  const members = membersSnap.docs.map((d) => d.data());
+  const leadsArr = leadsSnap.docs.map((d) => d.data());
+  const payArr = paymentsSnap.docs.map((d) => d.data());
+  const expArr = expSnap.docs.map((d) => d.data());
+
+  const todayStr = today();
+  const month = currentMonth();
+  const in7 = addDaysIso(todayStr, 7);
+
+  const newLeads = leadsArr.filter((l) => l.status === 'New').length;
+  const memberStatuses = members.map((m) => deriveMemberStatus(m, todayStr));
+  const active = memberStatuses.filter((s) => s === 'Active' || s === 'Expiring Soon').length;
+  const expiringSoon = memberStatuses.filter((s) => s === 'Expiring Soon').length;
+  const expired = memberStatuses.filter((s) => s === 'Expired').length;
+  const newThisMonth = members.filter((m) => String(m.joiningDate || '').startsWith(month)).length;
+  const todayAtt = attSnap.size;
+  const monthPay = payArr.filter((p) => String(p.date || '').startsWith(month)).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const pending = members.reduce((s, m) => s + (Number(m.pendingBalance) || 0), 0);
+  const monthExp = expArr.filter((e) => String(e.date || '').startsWith(month)).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const alerts = members
+    .filter((m) => m.expiryDate && m.expiryDate >= todayStr && m.expiryDate <= in7)
+    .sort((a, b) => String(a.expiryDate).localeCompare(String(b.expiryDate)));
+
+  content().innerHTML = `
+    <div class="grid">
+      <div class="stat"><div class="label">Total Members</div><div class="value">${members.length}</div></div>
+      <div class="stat"><div class="label">Active</div><div class="value">${active}</div></div>
+      <div class="stat"><div class="label">Expiring Soon</div><div class="value" style="color:var(--gold)">${expiringSoon}</div></div>
+      <div class="stat"><div class="label">Expired</div><div class="value">${expired}</div></div>
+      <div class="stat"><div class="label">New This Month</div><div class="value">${newThisMonth}</div></div>
+      <div class="stat"><div class="label">Today's Attendance</div><div class="value">${todayAtt}</div></div>
+      <div class="stat"><div class="label">Monthly Collection</div><div class="value">${esc(money(monthPay))}</div></div>
+      <div class="stat"><div class="label">Pending Balance</div><div class="value">${esc(money(pending))}</div></div>
+      <div class="stat"><div class="label">Monthly Expenses</div><div class="value">${esc(money(monthExp))}</div></div>
+      <div class="stat"><div class="label">Monthly Net Income</div><div class="value">${esc(money(monthPay - monthExp))}</div></div>
+      <div class="stat"><div class="label">Total Leads</div><div class="value">${leadsArr.length}</div></div>
+      <div class="stat"><div class="label">New Leads</div><div class="value">${newLeads}</div></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <h3>Expiry Alerts (next 7 days)</h3>
+      ${alerts.length
+        ? `<table><thead><tr><th>Name</th><th>Member ID</th><th>Plan</th><th>Expiry</th><th>Status</th></tr></thead><tbody>${alerts.map((m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.memberId)}</td><td>${esc(m.plan || '')}</td><td>${esc(fmtDate(m.expiryDate))}</td><td>${memberStatusBadge(m)}</td></tr>`).join('')}</tbody></table>`
+        : '<p>No upcoming expiries.</p>'}
+    </div>`;
+}
+
+/* --------------------------------------------------------------------------
+   Leads & enquiries
+   -------------------------------------------------------------------------- */
+
+const LEAD_STATUSES = ['New', 'Contacted', 'Interested', 'Joined', 'Not Interested'];
+const LEAD_SOURCES = ['Walk-in', 'WhatsApp', 'Phone', 'Social Media', 'Website', 'Other'];
+
+function leadStatusColor(status) {
+  if (status === 'Joined') return '#2ecc71';
+  if (status === 'Not Interested') return '#e74c3c';
+  if (status === 'Contacted') return '#3498db';
+  if (status === 'Interested') return '#f5d76e';
+  return '#d4af37';
+}
+
+async function renderLeads() {
+  const snap = await db.collection('leads').get();
+  const arr = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+  content().innerHTML = `
+    <div class="search-bar">
+      <input id="leadSearch" placeholder="Search name, phone or plan" aria-label="Search leads">
+      <select id="leadFilter" aria-label="Filter leads by status"><option value="">All Status</option>${LEAD_STATUSES.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('')}</select>
+      <button class="btn btn-gold" id="addLeadBtn" type="button">+ Add Lead</button>
+    </div>
+    <div class="card"><table id="leadTable">
+      <thead><tr><th>Date</th><th>Name</th><th>Phone</th><th>Plan Interest</th><th>Source</th><th>Status</th><th>Follow-up</th><th>Actions</th></tr></thead>
+      <tbody>${arr.length ? arr.map((l) => {
+        const status = l.status || 'New';
+        const source = l.source || '';
+        const sourceCell = source === 'Website'
+          ? '<span class="badge badge--web">Website</span>'
+          : esc(source);
+        return `<tr data-status="${esc(status)}">
+          <td>${esc(fmtDateTime(l.createdAt))}</td>
+          <td>${esc(l.name)}</td>
+          <td>${esc(l.phone)}</td>
+          <td>${esc(l.planInterest || '')}</td>
+          <td>${sourceCell}</td>
+          <td><span style="color:${leadStatusColor(status)}">${esc(status)}</span></td>
+          <td>${esc(fmtDate(l.followUpDate))}</td>
+          <td><div class="row-actions">
+            <button class="btn btn-sm" type="button" data-action="view" data-id="${esc(l.id)}">View</button>
+            <button class="btn btn-sm" type="button" data-action="edit" data-id="${esc(l.id)}">Edit</button>
+            ${status !== 'Joined' && !l.convertedAt ? `<button class="btn btn-sm btn-success" type="button" data-action="convert" data-id="${esc(l.id)}">Convert</button>` : ''}
+          </div></td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="8">No leads or enquiries yet. New website enquiries will appear here.</td></tr>'}</tbody>
+    </table></div>`;
+
+  const filter = () => {
+    const q = String($('#leadSearch')?.value || '').toLowerCase();
+    const st = String($('#leadFilter')?.value || '');
+    $$('#leadTable tbody tr').forEach((tr) => {
+      const ok = tr.textContent.toLowerCase().includes(q) && (!st || tr.dataset.status === st);
+      tr.style.display = ok ? '' : 'none';
+    });
+  };
+  const searchEl = $('#leadSearch');
+  const filterEl = $('#leadFilter');
+  if (searchEl) searchEl.addEventListener('input', filter);
+  if (filterEl) filterEl.addEventListener('change', filter);
+
+  const addBtn = $('#addLeadBtn');
+  if (addBtn) addBtn.addEventListener('click', () => leadForm());
+
+  bindActions(content(), async (action, id) => {
+    if (action === 'view') await viewLead(id);
+    else if (action === 'edit') await editLead(id);
+    else if (action === 'convert') await convertLead(id);
+  });
+}
+
+async function viewLead(id) {
+  const d = await db.collection('leads').doc(id).get();
+  if (!d.exists) { toast('Lead not found.'); return; }
+  const l = { id: d.id, ...d.data() };
+  const row = (label, value) => `<p><strong>${esc(label)}:</strong> ${esc(value == null || value === '' ? '—' : value)}</p>`;
+
+  let consentText = '—';
+  if (l.consent && typeof l.consent === 'object') {
+    if (l.consent.contact) {
+      const bits = [l.consent.source || 'Website enquiry form'];
+      if (l.consent.textVersion) bits.push(`text ${l.consent.textVersion}`);
+      if (l.consent.timestamp) bits.push(fmtDateTime(l.consent.timestamp));
+      consentText = `Yes — ${bits.join(', ')}`;
+    } else {
+      consentText = 'No';
+    }
+  }
+
+  const history = Array.isArray(l.history) ? l.history : [];
+  showModal(`
+    <h3>${esc(l.name || 'Lead')}</h3>
+    ${row('Phone', l.phone)}
+    ${row('Email', l.email)}
+    ${row('Plan interest', l.planInterest)}
+    ${row('Source', l.source)}
+    ${row('Status', l.status || 'New')}
+    ${row('Follow-up date', l.followUpDate ? fmtDate(l.followUpDate) : '')}
+    ${row('Added', fmtDateTime(l.createdAt))}
+    ${row('Contact consent', consentText)}
+    ${row('Converted', l.convertedAt ? fmtDateTime(l.convertedAt) : '')}
+    <p><strong>Enquiry:</strong><br>${l.enquiry ? escLines(l.enquiry) : '—'}</p>
+    <p><strong>Notes:</strong><br>${l.notes ? escLines(l.notes) : '—'}</p>
+    <h4>Conversation History</h4>
+    <ul>${history.length ? history.map((h) => `<li><b>${esc(h && h.role ? h.role : 'note')}:</b> ${esc(h && h.text ? h.text : '')} <small>(${esc(h && h.date ? h.date : '')})</small></li>`).join('') : '<li>None</li>'}</ul>
+    <div style="margin-top:14px"><button class="btn btn-gold" type="button" id="leadModalEdit" style="width:auto">Edit Lead</button></div>
+  `);
+  const editBtn = $('#leadModalEdit');
+  if (editBtn) {
+    editBtn.addEventListener('click', () => {
+      closeModal();
+      leadForm(l).catch((err) => {
+        console.error('Lead edit open failed:', err && err.code);
+        toast(friendlyError(err, 'Could not open the lead.'));
+      });
+    });
+  }
+}
+
+async function editLead(id) {
+  const d = await db.collection('leads').doc(id).get();
+  if (!d.exists) { toast('Lead not found.'); return; }
+  await leadForm({ id: d.id, ...d.data() });
+}
+
+async function convertLead(id) {
+  const d = await db.collection('leads').doc(id).get();
+  if (!d.exists) { toast('Lead not found.'); return; }
+  const l = { id: d.id, ...d.data() };
+  if (l.status === 'Joined' || l.convertedAt) {
+    toast('This lead has already been converted.');
+    return;
+  }
+
+  const plansSnap = await db.collection('plans').get();
+  const plans = plansSnap.docs
+    .map((doc) => ({ id: doc.id, ...doc.data() }))
+    .filter((p) => p.active !== false)
+    .sort((a, b) => planSortValue(a) - planSortValue(b)
+      || (Number(a.days) || 0) - (Number(b.days) || 0)
+      || String(a.name || '').localeCompare(String(b.name || '')));
+
+  if (!plans.length) {
+    showModal(`
+      <h3>Convert Lead</h3>
+      <p>No active membership plans are available. Add a plan in <b>Membership Plans</b> first, then convert this lead so the expiry date and fee are calculated correctly.</p>
+      <div class="modal-actions"><button class="btn btn-gold" type="button" id="clCloseOnly">Close</button></div>`);
+    const closeBtn = $('#clCloseOnly');
+    if (closeBtn) closeBtn.addEventListener('click', closeModal);
+    return;
+  }
+
+  const interest = String(l.planInterest || '').trim().toLowerCase();
+  const defaultPlan = plans.find((p) => String(p.name || '').trim().toLowerCase() === interest) || plans[0];
+  const planOptions = plans.map((p) => {
+    const text = `${p.name || 'Unnamed plan'} — ${Number(p.days) || 0} days — ${money(p.price)}`;
+    return `<option value="${esc(p.id)}" data-name="${esc(p.name || '')}" data-days="${esc(Number(p.days) || 0)}" data-price="${esc(Number(p.price) || 0)}"${p.id === defaultPlan.id ? ' selected' : ''}>${esc(text)}</option>`;
+  }).join('');
+  const idempotencyKey = randomKey();
+
+  showModal(`
+    <h3>Convert Lead to Member</h3>
+    <p><strong>${esc(l.name || 'Lead')}</strong> · ${esc(l.phone || '')}${l.planInterest ? ` · Interested in ${esc(l.planInterest)}` : ''}</p>
+    <form id="convertLeadForm" novalidate>
+      <div class="form-group">
+        <label for="clPlan">Membership Plan</label>
+        <select id="clPlan" name="planId" required>${planOptions}</select>
+        <span class="field-help">Duration and fee come from the selected plan.</span>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="clStart">Membership Start Date</label>
+          <input id="clStart" name="startDate" type="date" value="${esc(today())}" required>
+        </div>
+        <div class="form-group">
+          <label for="clExpiry">Expiry Date (calculated, inclusive)</label>
+          <input id="clExpiry" name="expiryDate" type="date" readonly tabindex="-1" aria-readonly="true">
+        </div>
+      </div>
+      <div class="renew-summary" id="clSummary"></div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="clPaid">Amount Paid Now (₹)</label>
+          <input id="clPaid" name="amountPaid" type="number" min="0" step="0.01" value="${esc(Number(defaultPlan.price) || 0)}" required>
+          <span class="field-help">Leave 0 to record the member with payment pending, or enter a partial amount.</span>
+        </div>
+        <div class="form-group">
+          <label for="clMethod">Payment Method</label>
+          <select id="clMethod" name="paymentMethod"><option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option></select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="clPayDate">Payment Date</label>
+          <input id="clPayDate" name="paymentDate" type="date" value="${esc(today())}">
+        </div>
+        <div class="form-group">
+          <label for="clNotes">Payment Notes (optional)</label>
+          <input id="clNotes" name="notes" maxlength="300" placeholder="e.g. First month fee">
+        </div>
+      </div>
+      <p id="clMsg" class="status-line" role="status" hidden></p>
+      <div class="modal-actions">
+        <button type="submit" class="btn btn-gold" id="clSubmit">Confirm Conversion</button>
+        <button type="button" class="btn btn-outline" id="clCancel">Cancel</button>
+      </div>
+    </form>`);
+
+  const form = $('#convertLeadForm');
+  const planSel = $('#clPlan');
+  const startInput = $('#clStart');
+  const expiryInput = $('#clExpiry');
+  const paidInput = $('#clPaid');
+  const summary = $('#clSummary');
+  const msg = $('#clMsg');
+  const submitBtn = $('#clSubmit');
+  const setMsg = (text, isError) => {
+    if (!msg) return;
+    msg.textContent = text || '';
+    msg.hidden = !text;
+    msg.className = 'status-line ' + (isError ? 'error-text' : 'success-text');
+  };
+  const selectedPlan = () => {
+    const opt = planSel && planSel.options[planSel.selectedIndex];
+    return opt ? { id: opt.value, name: opt.dataset.name || '', days: Number(opt.dataset.days) || 0, price: Number(opt.dataset.price) || 0 } : null;
+  };
+  const recalc = () => {
+    const p = selectedPlan();
+    const days = p ? p.days : 0;
+    const expiry = p && startInput ? calculateExpiryDate(startInput.value, days) : '';
+    if (expiryInput) expiryInput.value = expiry;
+    if (summary && p) {
+      summary.innerHTML = `<div><span>Plan</span><strong>${esc(p.name)}</strong></div>
+        <div><span>Duration</span><strong>${esc(days)} days</strong></div>
+        <div><span>Amount Due</span><strong>${esc(money(p.price))}</strong></div>
+        <div><span>Valid Through</span><strong>${expiry ? esc(fmtDate(expiry)) : '—'}</strong></div>`;
+    }
+    if (paidInput && p) paidInput.max = String(p.price);
+  };
+  planSel.addEventListener('change', () => {
+    const p = selectedPlan();
+    if (p && paidInput) paidInput.value = String(p.price);
+    setMsg('', false);
+    recalc();
+  });
+  startInput.addEventListener('input', () => { setMsg('', false); recalc(); });
+  paidInput.addEventListener('input', () => setMsg('', false));
+  $('#clCancel').addEventListener('click', closeModal);
+  recalc();
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setMsg('', false);
+    const p = selectedPlan();
+    if (!p || !p.id) { setMsg('Select a membership plan.', true); return; }
+    const startDate = String(startInput.value || '');
+    const expiry = calculateExpiryDate(startDate, p.days);
+    if (!expiry) { setMsg('Select a valid start date.', true); startInput.focus(); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || startDate < '1990-01-01' || startDate > '2100-12-31') {
+      setMsg('Enter a valid membership start date.', true); startInput.focus(); return;
+    }
+    const paid = Number(paidInput.value);
+    if (!Number.isFinite(paid) || paid < 0 || paid > p.price) {
+      setMsg(`Amount paid must be between 0 and ${money(p.price)}.`, true); paidInput.focus(); return;
+    }
+    const paymentDate = String($('#clPayDate').value || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) { setMsg('Enter a valid payment date.', true); return; }
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Converting…'; }
+    try {
+      const res = await authorizedPost('/api/convert-lead', {
+        leadId: id,
+        planId: p.id,
+        startDate,
+        amountPaid: paid,
+        paymentMethod: String($('#clMethod').value || 'Cash'),
+        paymentDate,
+        notes: String($('#clNotes').value || '').trim(),
+        idempotencyKey,
+      });
+      closeModal();
+      toast(res && res.memberId
+        ? `Lead converted to member ${res.memberId}. Valid through ${fmtDate(res.period && res.period.expiryDate)}.`
+        : 'Lead converted to a member.');
+      await renderLeads();
+    } catch (err) {
+      console.error('Lead conversion failed:', err && err.code);
+      setMsg(friendlyError(err, 'Could not convert the lead. Please try again.'), true);
+      if (submitBtn && document.contains(submitBtn)) { submitBtn.disabled = false; submitBtn.textContent = 'Confirm Conversion'; }
+    }
+  });
+}
+
+function leadForm(l = null) {
+  const basePlans = ['Monthly', '3 Months', '6 Months', 'Yearly', 'Custom'];
+  const plans = l?.planInterest && !basePlans.includes(l.planInterest) ? [l.planInterest, ...basePlans] : basePlans;
+  const status = l?.status || 'New';
+  const statusList = LEAD_STATUSES.includes(status) ? LEAD_STATUSES : [status, ...LEAD_STATUSES];
+  const source = l?.source || 'Walk-in';
+  const sourceList = LEAD_SOURCES.includes(source) ? LEAD_SOURCES : [source, ...LEAD_SOURCES];
+
+  showModal(`
+    <h3>${l ? 'Edit Lead' : 'Add Lead'}</h3>
+    <form id="leadForm">
+      <div class="form-row">
+        <div class="form-group"><label for="leadName">Name</label><input id="leadName" name="name" value="${esc(l?.name || '')}" maxlength="80" required></div>
+        <div class="form-group"><label for="leadPhone">Phone</label><input id="leadPhone" name="phone" value="${esc(l?.phone || '')}" maxlength="24" required></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="leadEmail">Email (optional)</label><input id="leadEmail" name="email" type="email" value="${esc(l?.email || '')}" maxlength="254"></div>
+        <div class="form-group"><label for="leadPlan">Interested Plan</label><select id="leadPlan" name="planInterest"><option value=""${!l?.planInterest ? ' selected' : ''}>Not specified</option>${optionList(plans, l?.planInterest || '')}</select></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="leadStatus">Status</label><select id="leadStatus" name="status">${optionList(statusList, status)}</select></div>
+        <div class="form-group"><label for="leadSource">Source</label><select id="leadSource" name="source">${optionList(sourceList, source)}</select></div>
+      </div>
+      <div class="form-group"><label for="leadFollowUp">Follow-up Date</label><input id="leadFollowUp" type="date" name="followUpDate" value="${esc(l?.followUpDate || '')}"></div>
+      <div class="form-group"><label for="leadEnquiry">Enquiry</label><textarea id="leadEnquiry" name="enquiry" rows="3">${esc(l?.enquiry || '')}</textarea></div>
+      <div class="form-group"><label for="leadNotes">Notes</label><textarea id="leadNotes" name="notes" rows="3">${esc(l?.notes || '')}</textarea></div>
+      <button type="submit" class="btn btn-gold">${l ? 'Update' : 'Save'}</button>
+    </form>`);
+
+  const form = $('#leadForm');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const fd = new FormData(form);
+      const data = {
+        name: String(fd.get('name') || '').trim(),
+        phone: String(fd.get('phone') || '').trim(),
+        email: String(fd.get('email') || '').trim().toLowerCase(),
+        planInterest: String(fd.get('planInterest') || '').trim(),
+        status: String(fd.get('status') || 'New'),
+        source: String(fd.get('source') || 'Walk-in'),
+        followUpDate: String(fd.get('followUpDate') || ''),
+        enquiry: String(fd.get('enquiry') || '').trim(),
+        notes: String(fd.get('notes') || '').trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      if (!data.name || !data.phone) { toast('Name and phone are required.'); return; }
+      if (l) {
+        await db.collection('leads').doc(l.id).update(data);
+        toast('Lead updated');
+      } else {
+        data.createdAt = data.updatedAt;
+        data.history = [];
+        await db.collection('leads').add(data);
+        toast('Lead added');
+      }
+      closeModal();
+      await renderLeads();
+    } catch (err) {
+      console.error('Lead save failed:', err && err.code);
+      toast(friendlyError(err, 'Could not save the lead.'));
+    } finally {
+      if (submitBtn && document.contains(submitBtn)) submitBtn.disabled = false;
+    }
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Members
+   -------------------------------------------------------------------------- */
+
+async function renderMembers() {
+  const snap = await db.collection('members').get();
+  const arr = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const todayStr = today();
+
+  content().innerHTML = `
+    <div class="search-bar">
+      <input id="mSearch" placeholder="Search name, phone, Member ID, plan or status" aria-label="Search members">
+      <button class="btn btn-gold" id="addMemberBtn" type="button">+ Add Member</button>
+    </div>
+    <div class="card">
+      <table id="mTable">
+        <thead><tr><th>Member ID</th><th>Name</th><th>Phone</th><th>Plan</th><th>Status</th><th>Expiry</th><th>Pending</th><th>Actions</th></tr></thead>
+        <tbody>${arr.length ? arr.map((m) => {
+          const status = deriveMemberStatus(m, todayStr);
+          return `<tr>
+          <td>${esc(m.memberId)}</td><td>${esc(m.name)}</td><td>${esc(m.phone)}</td><td>${esc(m.plan || '')}</td>
+          <td>${statusBadge(status)}</td>
+          <td>${esc(fmtDate(m.expiryDate))}</td><td>${esc(money(m.pendingBalance))}</td>
+          <td><div class="row-actions">
+            <button class="btn btn-sm" type="button" data-action="view" data-id="${esc(m.id)}">View</button>
+            <button class="btn btn-sm" type="button" data-action="renew" data-id="${esc(m.id)}">Renew</button>
+            <button class="btn btn-sm" type="button" data-action="edit" data-id="${esc(m.id)}">Edit</button>
+            <button class="btn btn-sm btn-danger" type="button" data-action="delete" data-id="${esc(m.id)}">Del</button>
+          </div></td>
+        </tr>`;
+        }).join('') : '<tr><td colspan="8">No members yet. Add your first member to get started.</td></tr>'}</tbody>
+      </table>
+    </div>`;
+
+  const addBtn = $('#addMemberBtn');
+  if (addBtn) {
+    addBtn.addEventListener('click', () => {
+      memberForm().catch((err) => {
+        console.error('Member form open failed:', err && err.code);
+        toast(friendlyError(err, 'Could not open the member form.'));
+      });
+    });
+  }
+  const search = $('#mSearch');
+  if (search) {
+    search.addEventListener('input', (e) => {
+      const q = e.target.value.toLowerCase();
+      $$('#mTable tbody tr').forEach((tr) => {
+        tr.style.display = tr.textContent.toLowerCase().includes(q) ? '' : 'none';
+      });
+    });
+  }
+
+  bindActions(content(), async (action, id) => {
+    if (action === 'view') await viewMember(id);
+    else if (action === 'renew') await renewMember(id);
+    else if (action === 'edit') await editMember(id);
+    else if (action === 'delete') await deleteMember(id);
+  });
+}
+
+async function viewMember(id) {
+  const [d, pays, att, periodsSnap] = await Promise.all([
+    db.collection('members').doc(id).get(),
+    db.collection('payments').get(),
+    db.collection('attendance').get(),
+    db.collection('membershipPeriods').where('memberDocId', '==', id).get(),
+  ]);
+  if (!d.exists) { toast('Member not found.'); return; }
+  const m = { id: d.id, ...d.data() };
+  const todayStr = today();
+  const photoUrl = safeUrl(m.photoURL);
+  // Legacy payment/attendance records may store either the Firestore document
+  // ID or the business Member ID in `memberId`; match both.
+  const payDocs = pays.docs
+    .map((p) => ({ id: p.id, ...p.data() }))
+    .filter((p) => p.memberDocId === id || p.memberId === id || (m.memberId && p.memberId === m.memberId))
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))
+      || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const attDocs = att.docs
+    .map((a) => ({ id: a.id, ...a.data() }))
+    .filter((a) => a.memberDocId === id || a.memberId === id || (m.memberId && a.memberId === m.memberId))
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const periods = periodsSnap.docs
+    .map((p) => ({ id: p.id, ...p.data() }))
+    .sort((a, b) => String(b.startDate || '').localeCompare(String(a.startDate || ''))
+      || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+  const status = deriveMemberStatus(m, todayStr);
+  const left = daysRemaining(m.expiryDate, todayStr);
+  const remainingText = left == null
+    ? 'No expiry date recorded'
+    : left < 0
+      ? `Expired ${Math.abs(left)} day${Math.abs(left) === 1 ? '' : 's'} ago`
+      : left === 0
+        ? 'Expires today (valid through today)'
+        : `${left} day${left === 1 ? '' : 's'} remaining (valid through ${fmtDate(m.expiryDate)})`;
+  const currentPeriod = periods.find((p) => p.id === m.currentPeriodId) || periods[0] || null;
+  const periodLabel = (periodId) => {
+    const p = periodId ? periods.find((x) => x.id === periodId) : null;
+    return p ? `${esc(p.planName || 'Plan')} (${esc(fmtDate(p.startDate))} – ${esc(fmtDate(p.expiryDate))})` : '—';
+  };
+
+  const periodRows = periods.length
+    ? periods.map((p) => {
+        const pStatus = deriveMembershipStatus({ startDate: p.startDate, expiryDate: p.expiryDate, today: todayStr });
+        return `<tr>
+          <td>${esc(fmtDate(p.startDate))}</td>
+          <td>${esc(fmtDate(p.expiryDate))}</td>
+          <td>${esc(p.planName || '')}</td>
+          <td>${esc(p.duration != null ? `${p.duration} days` : '')}</td>
+          <td>${esc(money(p.amount))}</td>
+          <td>${esc(money(p.amountPaid))}</td>
+          <td>${paymentStatusBadge(p.paymentStatus || computePaymentStatus(p.amount, p.amountPaid))}</td>
+          <td>${statusBadge(pStatus)}</td>
+          <td>${esc(p.renewedFromPeriodId || '—')}</td>
+        </tr>`;
+      }).join('')
+    : '<tr><td colspan="9">No membership periods recorded yet. This legacy member record keeps its original membership fields above; the next renewal will start the period history.</td></tr>';
+
+  const payRows = payDocs.length
+    ? payDocs.map((p) => `<tr>
+        <td>${esc(fmtDate(p.date))}</td>
+        <td>${esc(p.receiptNo || '')}</td>
+        <td>${esc(money(p.amount))}</td>
+        <td>${esc(p.method || '')}</td>
+        <td>${esc(p.paymentType || 'Payment')}${p.periodId ? ` · ${periodLabel(p.periodId)}` : ''}</td>
+        <td>${esc(p.notes || '')}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="6">No payments recorded for this member yet.</td></tr>';
+
+  showModal(`
+    ${photoUrl ? `<img src="${esc(photoUrl)}" alt="Member photo" style="width:100px;height:100px;border-radius:50%;object-fit:cover;margin-bottom:10px">` : ''}
+    <h3>${esc(m.name)} <small>(${esc(m.memberId)})</small> ${statusBadge(status)}</h3>
+    <p>Father/Guardian: ${esc(m.fatherName || '')} | Gender: ${esc(m.gender || '')} | DOB: ${esc(fmtDate(m.dob))}</p>
+    <p>Phone: ${esc(m.phone)} | Emergency: ${esc(m.emergency || '')}</p>
+    <p>Address: ${esc(m.address || '')}</p>
+    <div class="member-summary">
+      <div><span>Membership Status</span><strong>${statusBadge(status)}</strong></div>
+      <div><span>Current Plan</span><strong>${esc((currentPeriod && currentPeriod.planName) || m.plan || '—')}</strong></div>
+      <div><span>Start Date</span><strong>${esc(fmtDate((currentPeriod && currentPeriod.startDate) || m.startDate))}</strong></div>
+      <div><span>Expiry Date</span><strong>${esc(fmtDate((currentPeriod && currentPeriod.expiryDate) || m.expiryDate))}</strong></div>
+      <div><span>Days Remaining</span><strong>${esc(remainingText)}</strong></div>
+      <div><span>Total Fee / Paid / Pending</span><strong>${esc(money(m.totalFee))} / ${esc(money(m.amountPaid))} / ${esc(money(m.pendingBalance))}</strong></div>
+    </div>
+    <p>Notes: ${m.notes ? escLines(m.notes) : '—'}</p>
+    <div class="row-actions" style="margin:12px 0">
+      <button class="btn btn-gold btn-sm" type="button" id="memberRenewBtn" style="width:auto">Renew Membership</button>
+      <button class="btn btn-outline btn-sm" type="button" id="memberEditFromView">Edit Member</button>
+    </div>
+    <h4>Membership History (${periods.length})</h4>
+    <div class="table-scroll"><table>
+      <thead><tr><th>Start</th><th>Expiry</th><th>Plan</th><th>Duration</th><th>Amount</th><th>Paid</th><th>Payment</th><th>Status</th><th>Renewed From</th></tr></thead>
+      <tbody>${periodRows}</tbody>
+    </table></div>
+    <h4>Payment History (${payDocs.length})</h4>
+    <div class="table-scroll"><table>
+      <thead><tr><th>Date</th><th>Receipt</th><th>Amount</th><th>Method</th><th>Applied To</th><th>Notes</th></tr></thead>
+      <tbody>${payRows}</tbody>
+    </table></div>
+    <h4>Attendance (${attDocs.length})</h4>
+    <p>Last 10: ${attDocs.length ? attDocs.slice(0, 10).map((a) => esc(fmtDate(a.date))).join(', ') : 'None'}</p>
+  `);
+
+  const renewBtn = $('#memberRenewBtn');
+  if (renewBtn) renewBtn.addEventListener('click', () => { renewMember(id); });
+  const editBtn = $('#memberEditFromView');
+  if (editBtn) editBtn.addEventListener('click', () => { closeModal(); editMember(id); });
+}
+
+async function renewMember(memberDocId) {
+  const [d, plansSnap] = await Promise.all([
+    db.collection('members').doc(memberDocId).get(),
+    db.collection('plans').get(),
+  ]);
+  if (!d.exists) { toast('Member not found.'); return; }
+  const m = { id: d.id, ...d.data() };
+  const plans = plansSnap.docs
+    .map((doc) => ({ id: doc.id, ...doc.data() }))
+    .filter((p) => p.active !== false)
+    .sort((a, b) => planSortValue(a) - planSortValue(b)
+      || (Number(a.days) || 0) - (Number(b.days) || 0)
+      || String(a.name || '').localeCompare(String(b.name || '')));
+
+  if (!plans.length) {
+    showModal(`
+      <h3>Renew Membership</h3>
+      <p>No active membership plans are available. Add or re-activate a plan in <b>Membership Plans</b> first, then renew ${esc(m.name || 'this member')}.</p>
+      <div class="modal-actions"><button class="btn btn-gold" type="button" id="rnCloseOnly">Close</button></div>`);
+    const closeBtn = $('#rnCloseOnly');
+    if (closeBtn) closeBtn.addEventListener('click', closeModal);
+    return;
+  }
+
+  const todayStr = today();
+  const currentStatus = deriveMemberStatus(m, todayStr);
+  const expiryValid = typeof m.expiryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(m.expiryDate);
+  const isCurrentActive = expiryValid && m.expiryDate >= todayStr && currentStatus !== 'Inactive';
+  const minStart = isCurrentActive ? addDaysIso(m.expiryDate, 1) : '';
+  const defaultStart = suggestRenewalStartDate(m.expiryDate, todayStr);
+  const defaultPlan = plans.find((p) => p.id === m.planId) || plans.find((p) => p.name === m.plan) || plans[0];
+  const planOptions = plans.map((p) => {
+    const text = `${p.name || 'Unnamed plan'} — ${Number(p.days) || 0} days — ${money(p.price)}`;
+    return `<option value="${esc(p.id)}" data-name="${esc(p.name || '')}" data-days="${esc(Number(p.days) || 0)}" data-price="${esc(Number(p.price) || 0)}"${p.id === defaultPlan.id ? ' selected' : ''}>${esc(text)}</option>`;
+  }).join('');
+  const idempotencyKey = randomKey();
+
+  showModal(`
+    <h3>Renew Membership – ${esc(m.name || 'Member')} <small>(${esc(m.memberId || '')})</small></h3>
+    <div class="member-summary">
+      <div><span>Current Status</span><strong>${statusBadge(currentStatus)}</strong></div>
+      <div><span>Current Plan</span><strong>${esc(m.plan || '—')}</strong></div>
+      <div><span>Current Expiry</span><strong>${esc(fmtDate(m.expiryDate) || '—')}</strong></div>
+      <div><span>Pending Balance</span><strong>${esc(money(m.pendingBalance))}</strong></div>
+    </div>
+    <form id="renewForm" novalidate>
+      <div class="form-group">
+        <label for="rnPlan">New Membership Plan</label>
+        <select id="rnPlan" name="planId" required>${planOptions}</select>
+        <span class="field-help">Duration and price are read from Membership Plans.</span>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="rnStart">Renewal Start Date</label>
+          <input id="rnStart" name="startDate" type="date" value="${esc(defaultStart)}"${minStart ? ` min="${esc(minStart)}"` : ''} required>
+          <span class="field-help">${isCurrentActive
+            ? `Current membership is valid through ${esc(fmtDate(m.expiryDate))}. The new period can start on or after ${esc(fmtDate(minStart))} (default is the next day).`
+            : 'No active membership blocks this renewal. Choose the date the new period begins; today is the default.'}</span>
+        </div>
+        <div class="form-group">
+          <label for="rnExpiry">New Expiry Date (calculated, inclusive)</label>
+          <input id="rnExpiry" name="expiryDate" type="date" readonly tabindex="-1" aria-readonly="true">
+        </div>
+      </div>
+      <div class="renew-summary" id="rnSummary"></div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="rnPaid">Amount Paid Now (₹)</label>
+          <input id="rnPaid" name="amountPaid" type="number" min="0" step="0.01" value="${esc(Number(defaultPlan.price) || 0)}" required>
+          <span class="field-help">Defaults to the full plan price. Enter a smaller amount (or 0) for a partial/pending payment.</span>
+        </div>
+        <div class="form-group">
+          <label for="rnMethod">Payment Method</label>
+          <select id="rnMethod" name="paymentMethod"><option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option></select>
+        </div>
+      </div>
+      <div class="form-row">
+        <div class="form-group">
+          <label for="rnPayDate">Payment Date</label>
+          <input id="rnPayDate" name="paymentDate" type="date" value="${esc(todayStr)}">
+        </div>
+        <div class="form-group">
+          <label for="rnNotes">Payment Notes (optional)</label>
+          <input id="rnNotes" name="notes" maxlength="300" placeholder="e.g. Renewal by UPI">
+        </div>
+      </div>
+      <p id="rnMsg" class="status-line" role="status" hidden></p>
+      <div class="modal-actions">
+        <button type="submit" class="btn btn-gold" id="rnSubmit">Confirm Renewal</button>
+        <button type="button" class="btn btn-outline" id="rnCancel">Cancel</button>
+      </div>
+    </form>`);
+
+  const form = $('#renewForm');
+  const planSel = $('#rnPlan');
+  const startInput = $('#rnStart');
+  const expiryInput = $('#rnExpiry');
+  const paidInput = $('#rnPaid');
+  const summary = $('#rnSummary');
+  const msg = $('#rnMsg');
+  const submitBtn = $('#rnSubmit');
+  const setMsg = (text, isError) => {
+    if (!msg) return;
+    msg.textContent = text || '';
+    msg.hidden = !text;
+    msg.className = 'status-line ' + (isError ? 'error-text' : 'success-text');
+  };
+  const selectedPlan = () => {
+    const opt = planSel && planSel.options[planSel.selectedIndex];
+    return opt ? { id: opt.value, name: opt.dataset.name || '', days: Number(opt.dataset.days) || 0, price: Number(opt.dataset.price) || 0 } : null;
+  };
+  const recalc = () => {
+    const p = selectedPlan();
+    if (!p) return;
+    const startDate = String(startInput.value || '');
+    const expiry = calculateExpiryDate(startDate, p.days);
+    if (expiryInput) expiryInput.value = expiry;
+    const paid = Number(paidInput && paidInput.value != null ? paidInput.value : 0);
+    const safePaid = Number.isFinite(paid) ? paid : 0;
+    const pStatus = computePaymentStatus(p.price, safePaid);
+    const balance = Math.max(0, Math.round((p.price - safePaid) * 100) / 100);
+    if (summary) {
+      summary.innerHTML = `<div><span>Plan</span><strong>${esc(p.name)}</strong></div>
+        <div><span>Duration</span><strong>${esc(p.days)} days</strong></div>
+        <div><span>Start Date</span><strong>${esc(fmtDate(startDate) || '—')}</strong></div>
+        <div><span>Expiry Date</span><strong>${expiry ? esc(fmtDate(expiry)) : '—'}</strong></div>
+        <div><span>Amount Due</span><strong>${esc(money(p.price))}</strong></div>
+        <div><span>Balance This Period</span><strong>${esc(money(balance))} ${paymentStatusBadge(pStatus)}</strong></div>`;
+    }
+  };
+  planSel.addEventListener('change', () => {
+    const p = selectedPlan();
+    if (p && paidInput) paidInput.value = String(p.price);
+    setMsg('', false);
+    recalc();
+  });
+  startInput.addEventListener('input', () => { setMsg('', false); recalc(); });
+  paidInput.addEventListener('input', () => { setMsg('', false); recalc(); });
+  $('#rnCancel').addEventListener('click', closeModal);
+  recalc();
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setMsg('', false);
+    const p = selectedPlan();
+    if (!p || !p.id) { setMsg('Select a membership plan.', true); return; }
+    const startDate = String(startInput.value || '');
+    const expiry = calculateExpiryDate(startDate, p.days);
+    if (!expiry) { setMsg('Select a valid renewal start date.', true); startInput.focus(); return; }
+    if (startDate < '1990-01-01' || startDate > '2100-12-31') {
+      setMsg('Renewal start date is outside the supported range.', true); startInput.focus(); return;
+    }
+    if (isCurrentActive && startDate <= m.expiryDate) {
+      setMsg(`This membership is valid through ${fmtDate(m.expiryDate)}. Choose a renewal start date on or after ${fmtDate(minStart)}.`, true);
+      startInput.focus();
+      return;
+    }
+    const paid = Number(paidInput.value);
+    if (!Number.isFinite(paid) || paid < 0 || Math.round(paid * 100) > Math.round(p.price * 100)) {
+      setMsg(`Amount paid must be between ${money(0)} and ${money(p.price)}.`, true); paidInput.focus(); return;
+    }
+    const paymentDate = String($('#rnPayDate').value || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paymentDate)) { setMsg('Enter a valid payment date.', true); return; }
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Renewing…'; }
+    try {
+      const res = await authorizedPost('/api/renew-membership', {
+        memberDocId,
+        planId: p.id,
+        startDate,
+        amountPaid: paid,
+        paymentMethod: String($('#rnMethod').value || 'Cash'),
+        paymentDate,
+        notes: String($('#rnNotes').value || '').trim(),
+        idempotencyKey,
+      });
+      closeModal();
+      const expiryText = fmtDate(res.period && res.period.expiryDate);
+      toast(res.payment
+        ? `Membership renewed until ${expiryText}. Payment ${money(res.payment.amount)} saved · Receipt ${res.receiptNo}.`
+        : `Membership renewed until ${expiryText}. No payment recorded (Pending).`);
+      if (currentView === 'members') {
+        await renderMembers();
+        await viewMember(memberDocId);
+      } else {
+        await renderView(currentView);
+      }
+    } catch (err) {
+      console.error('Membership renewal failed:', err && err.code);
+      setMsg(friendlyError(err, 'Could not renew the membership. Please try again.'), true);
+      if (submitBtn && document.contains(submitBtn)) { submitBtn.disabled = false; submitBtn.textContent = 'Confirm Renewal'; }
+    }
+  });
+}
+
+async function editMember(id) {
+  const d = await db.collection('members').doc(id).get();
+  if (!d.exists) { toast('Member not found.'); return; }
+  await memberForm({ id: d.id, ...d.data() });
+}
+
+async function deleteMember(id) {
+  const d = await db.collection('members').doc(id).get();
+  if (!d.exists) { toast('Member not found.'); return; }
+  const name = d.data().name || 'this member';
+  if (!confirm(`Delete member "${name}"? This cannot be undone. Membership period history and payment records are kept for audit.`)) return;
+  await db.collection('members').doc(id).delete();
+  toast('Member deleted');
+  await renderMembers();
+}
+
+async function nextMemberId() {
+  const s = await db.collection('members').get();
+  let max = 0;
+  s.docs.forEach((d) => {
+    const m = String(d.data().memberId || '');
+    const n = parseInt((m.match(/\d+/) || ['0'])[0], 10);
+    if (n > max) max = n;
+  });
+  return 'M' + String(max + 1).padStart(4, '0');
+}
+
+async function memberForm(m = null) {
+  const plansSnap = await db.collection('plans').get();
+  const plans = plansSnap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => ((Number(a.order) || Number(a.days) || 0) - (Number(b.order) || Number(b.days) || 0)));
+
+  const currentPlanMatched = Boolean(m) && plans.some((p) => (m.planId && m.planId === p.id) || (!m.planId && m.plan === p.name));
+  let planOpts = '';
+  if (m && m.plan && !currentPlanMatched) {
+    planOpts += `<option value="${esc(m.planId || '')}" data-name="${esc(m.plan || '')}" data-price="${esc(Number(m.totalFee) || 0)}" data-days="0" selected>Current plan: ${esc(m.plan)}${m.planId ? '' : ' (not found in Membership Plans)'}</option>`;
+  }
+  planOpts += plans.map((p) => {
+    const selected = Boolean(m) && currentPlanMatched && ((m.planId && m.planId === p.id) || (!m.planId && m.plan === p.name));
+    return `<option value="${esc(p.id)}" data-name="${esc(p.name || '')}" data-price="${esc(Number(p.price) || 0)}" data-days="${esc(Number(p.days) || 0)}"${selected ? ' selected' : ''}>${esc(p.name || 'Unnamed plan')} - ${esc(money(p.price))} (${esc(Number(p.days) || 0)} days)</option>`;
+  }).join('');
+  if (!plans.length && !m) {
+    planOpts = '<option value="" data-name="" data-price="0" data-days="0">No plans found — add plans in Membership Plans first</option>';
+  }
+
+  const defaultId = m?.memberId || await nextMemberId();
+  const photoUrl = m?.photoURL ? safeUrl(m.photoURL) : '';
+  const gender = m?.gender || 'Male';
+  const genderList = ['Male', 'Female', 'Other'].includes(gender) ? ['Male', 'Female', 'Other'] : [gender, 'Male', 'Female', 'Other'];
+  const existingHasPeriod = Boolean(m && m.currentPeriodId);
+  const idempotencyKey = randomKey();
+
+  showModal(`
+    <h3>${m ? 'Edit' : 'Add'} Member</h3>
+    <form id="memberForm" novalidate>
+      <div class="form-row">
+        <div class="form-group"><label for="mfMemberId">Member ID</label><input id="mfMemberId" name="memberId" value="${esc(defaultId)}" maxlength="32" required></div>
+        <div class="form-group"><label for="mfName">Full Name</label><input id="mfName" name="name" value="${esc(m?.name || '')}" maxlength="80" required></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="mfFather">Father/Guardian</label><input id="mfFather" name="fatherName" value="${esc(m?.fatherName || '')}" maxlength="80"></div>
+        <div class="form-group"><label for="mfPhone">Mobile</label><input id="mfPhone" name="phone" value="${esc(m?.phone || '')}" maxlength="24" required></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="mfEmergency">Emergency Contact</label><input id="mfEmergency" name="emergency" value="${esc(m?.emergency || '')}" maxlength="24"></div>
+        <div class="form-group"><label for="mfGender">Gender</label><select id="mfGender" name="gender">${optionList(genderList, gender)}</select></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="mfDob">DOB</label><input id="mfDob" type="date" name="dob" value="${esc(m?.dob || '')}"></div>
+        <div class="form-group"><label for="mfJoining">Joining Date</label><input id="mfJoining" type="date" name="joiningDate" value="${esc(m?.joiningDate || today())}" required></div>
+      </div>
+      <div class="form-group"><label for="mfAddress">Address</label><textarea id="mfAddress" name="address">${esc(m?.address || '')}</textarea></div>
+      <div class="form-group">
+        <label for="planSelect">Membership Plan</label>
+        <select name="planId" id="planSelect">${planOpts}</select>
+        ${!m ? '<span class="field-help">The plan duration sets the expiry date automatically. Plans are managed in Membership Plans.</span>' : ''}
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="startDate">Start Date</label><input type="date" name="startDate" id="startDate" value="${esc(m?.startDate || today())}" required></div>
+        <div class="form-group"><label for="expiryDate">Expiry Date (inclusive)</label><input type="date" name="expiryDate" id="expiryDate" value="${esc(m?.expiryDate || '')}"${m ? '' : ' readonly tabindex="-1" aria-readonly="true"'} required></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="totalFee">Total Fee (₹)</label><input type="number" name="totalFee" id="totalFee" min="0" step="0.01" value="${esc(m?.totalFee ?? 0)}" required></div>
+        <div class="form-group"><label for="amountPaid">Amount Paid (₹)</label><input type="number" name="amountPaid" id="amountPaid" min="0" step="0.01" value="${esc(m?.amountPaid ?? 0)}"></div>
+      </div>
+      <div class="form-group"><label for="pendingBalance">Pending Balance (₹)</label><input type="number" name="pendingBalance" id="pendingBalance" value="${esc(m?.pendingBalance ?? 0)}" readonly></div>
+      ${!m ? `<div class="form-row">
+        <div class="form-group"><label for="mfPayMethod">Payment Method (for Amount Paid now)</label><select id="mfPayMethod" name="paymentMethod"><option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option></select></div>
+        <div class="form-group"><label for="mfPayDate">Payment Date</label><input id="mfPayDate" name="paymentDate" type="date" value="${esc(today())}"></div>
+      </div>
+      <div class="editor-note">Adding a member creates the member record, the first membership period and (when Amount Paid is more than ₹0) a payment receipt. Expiry is calculated inclusively from the plan duration.</div>` : (existingHasPeriod
+        ? '<div class="editor-note">This member already has membership period history. Editing plan/dates/fees here only corrects the member summary and does not rewrite past periods; use <b>Renew Membership</b> to add a new period.</div>'
+        : '<div class="editor-note">Legacy member record (no membership periods yet). Set the real plan, dates and fees here, or use <b>Renew Membership</b> to start the period history.</div>')}
+      <div class="form-group"><label for="photoInput">Profile Photo</label>
+        <input type="file" name="photo" accept="image/*" capture="environment" id="photoInput">
+        <button type="button" class="btn btn-sm" id="openCamBtn" style="margin-top:6px">📷 Live Camera Se Photo Le</button>
+        <video id="camVideo" autoplay playsinline muted style="width:100%;max-width:300px;display:none;margin-top:8px;border-radius:8px"></video>
+        <canvas id="camCanvas" style="display:none"></canvas>
+        <button type="button" class="btn btn-sm btn-success" id="captureBtn" style="display:none;margin-top:6px">📸 Capture</button>
+      </div>
+      ${photoUrl ? `<img src="${esc(photoUrl)}" alt="Current member photo" style="width:80px;height:80px;border-radius:50%;object-fit:cover;margin:8px 0">` : ''}
+      <div class="form-group"><label for="mfNotes">Notes</label><textarea id="mfNotes" name="notes">${esc(m?.notes || '')}</textarea></div>
+      <p id="memberFormMsg" class="status-line" role="status" hidden></p>
+      <div class="modal-actions">
+        <button type="submit" class="btn btn-gold">${m ? 'Update' : 'Save'}</button>
+        <button type="button" class="btn btn-outline" id="mfCancel">Cancel</button>
+      </div>
+    </form>`);
+
+  const form = $('#memberForm');
+  const planSel = $('#planSelect');
+  const startInput = $('#startDate');
+  const expiryInput = $('#expiryDate');
+  const totalInput = $('#totalFee');
+  const paidInput = $('#amountPaid');
+  const pendingInput = $('#pendingBalance');
+  const formMsg = $('#memberFormMsg');
+  const setFormMsg = (text, isError) => {
+    if (!formMsg) return;
+    formMsg.textContent = text || '';
+    formMsg.hidden = !text;
+    formMsg.className = 'status-line ' + (isError ? 'error-text' : 'success-text');
+  };
+  const cancelBtn = $('#mfCancel');
+  if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
+
+  function recalcPending() {
+    const t = Number(totalInput?.value) || 0;
+    const p = Number(paidInput?.value) || 0;
+    if (pendingInput) pendingInput.value = String(Math.round((t - p) * 100) / 100);
+  }
+
+  function recalcExpiry() {
+    const opt = planSel ? planSel.options[planSel.selectedIndex] : null;
+    const days = opt ? Number(opt.dataset.days) || 0 : 0;
+    if (startInput && startInput.value && days && expiryInput) {
+      expiryInput.value = calculateExpiryDate(startInput.value, days);
+    }
+  }
+
+  function applyPlan() {
+    const opt = planSel ? planSel.options[planSel.selectedIndex] : null;
+    if (!opt || !opt.value) return;
+    const days = Number(opt.dataset.days) || 0;
+    const price = Number(opt.dataset.price) || 0;
+    if (days > 0) {
+      recalcExpiry();
+      if (totalInput) totalInput.value = String(price);
+      recalcPending();
+    }
+  }
+
+  if (planSel) planSel.addEventListener('change', () => { setFormMsg('', false); applyPlan(); });
+  if (startInput) startInput.addEventListener('input', () => { setFormMsg('', false); recalcExpiry(); });
+  if (paidInput) paidInput.addEventListener('input', () => { setFormMsg('', false); recalcPending(); });
+  if (totalInput) totalInput.addEventListener('input', () => { setFormMsg('', false); recalcPending(); });
+  if (!m) applyPlan();
+  recalcPending();
+
+  // Live camera capture (kept from the existing dashboard)
+  const openCamBtn = $('#openCamBtn');
+  const captureBtn = $('#captureBtn');
+  const camVideo = $('#camVideo');
+  const camCanvas = $('#camCanvas');
+
+  if (openCamBtn) {
+    openCamBtn.addEventListener('click', async () => {
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        toast('Camera is not available in this browser. Use the file picker instead.');
+        return;
+      }
+      try {
+        activeCameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } });
+        if (camVideo) { camVideo.srcObject = activeCameraStream; camVideo.style.display = 'block'; }
+        if (captureBtn) captureBtn.style.display = 'inline-block';
+      } catch (err) {
+        toast('Camera access denied: ' + (err && err.message ? err.message : 'permission error'));
+      }
+    });
+  }
+
+  if (captureBtn) {
+    captureBtn.addEventListener('click', () => {
+      if (!camVideo || !camCanvas || !camVideo.videoWidth) return;
+      camCanvas.width = camVideo.videoWidth;
+      camCanvas.height = camVideo.videoHeight;
+      camCanvas.getContext('2d').drawImage(camVideo, 0, 0);
+      camCanvas.toBlob((blob) => {
+        if (!blob) { toast('Could not capture the photo. Try again.'); return; }
+        const file = new File([blob], 'capture.jpg', { type: 'image/jpeg' });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        const photoInput = $('#photoInput');
+        if (photoInput) photoInput.files = dt.files;
+        toast('Photo captured!');
+      }, 'image/jpeg');
+      if (activeCameraStream) {
+        activeCameraStream.getTracks().forEach((track) => track.stop());
+        activeCameraStream = null;
+      }
+      camVideo.style.display = 'none';
+      captureBtn.style.display = 'none';
+    });
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setFormMsg('', false);
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const fd = new FormData(form);
+      const data = Object.fromEntries(fd.entries());
+      delete data.photo;
+      delete data.paymentMethod;
+      delete data.paymentDate;
+      ['totalFee', 'amountPaid'].forEach((key) => { data[key] = Number(data[key]) || 0; });
+      delete data.pendingBalance;
+      const opt = planSel ? planSel.options[planSel.selectedIndex] : null;
+      const planId = opt ? String(opt.value || '') : '';
+      const planName = opt ? String(opt.dataset.name || '') : '';
+      data.plan = planName;
+      data.planId = planId;
+      data.updatedAt = new Date().toISOString();
+
+      let uploadedPhotoUrl = null;
+      const fileInput = $('#photoInput');
+      const file = fileInput && fileInput.files ? fileInput.files[0] : null;
+      if (file) {
+        try {
+          const safeId = String(data.memberId || 'x').replace(/[^A-Za-z0-9_-]/g, '_');
+          const ref = storage.ref('members/' + safeId + '_' + Date.now());
+          await ref.put(file);
+          uploadedPhotoUrl = await ref.getDownloadURL();
+        } catch (err) {
+          console.error('Photo upload failed:', err && err.code);
+          toast('Photo upload failed. Saving the member without the new photo.');
+        }
+      }
+
+      if (m) {
+        if (uploadedPhotoUrl) data.photoURL = uploadedPhotoUrl;
+        else if (photoUrl) data.photoURL = photoUrl;
+        await db.collection('members').doc(m.id).update(data);
+        toast('Member updated');
+        closeModal();
+        await renderMembers();
+        return;
+      }
+
+      // New member: server creates member + first membership period + optional payment atomically.
+      if (!planId) {
+        setFormMsg('Select a membership plan before saving.', true);
+        return;
+      }
+      const startDate = String(data.startDate || '');
+      if (!calculateExpiryDate(startDate, Number(opt.dataset.days) || 0)) {
+        setFormMsg('Select a valid start date. The expiry date is calculated from the plan.', true);
+        return;
+      }
+      if (!Number.isFinite(data.totalFee) || data.totalFee < 0) {
+        setFormMsg('Enter a valid total fee.', true);
+        return;
+      }
+      if (!Number.isFinite(data.amountPaid) || data.amountPaid < 0 || Math.round(data.amountPaid * 100) > Math.round(data.totalFee * 100)) {
+        setFormMsg('Amount paid must be between ₹0 and the total fee.', true);
+        return;
+      }
+      const paymentDate = String($('#mfPayDate')?.value || today());
+      const res = await authorizedPost('/api/create-member', {
+        memberId: String(data.memberId || ''),
+        name: String(data.name || ''),
+        fatherName: String(data.fatherName || ''),
+        phone: String(data.phone || ''),
+        emergency: String(data.emergency || ''),
+        gender: String(data.gender || ''),
+        dob: String(data.dob || ''),
+        joiningDate: String(data.joiningDate || today()),
+        address: String(data.address || ''),
+        notes: String(data.notes || ''),
+        photoURL: uploadedPhotoUrl || '',
+        planId,
+        startDate,
+        totalFee: data.totalFee,
+        amountPaid: data.amountPaid,
+        paymentMethod: String($('#mfPayMethod')?.value || 'Cash'),
+        paymentDate,
+        idempotencyKey,
+      });
+      closeModal();
+      toast(`Member added. Valid through ${fmtDate(res.period && res.period.expiryDate)}${res.receiptNo ? ` · Receipt ${res.receiptNo}` : ' · Payment pending'}.`);
+      await renderMembers();
+    } catch (err) {
+      console.error('Member save failed:', err && err.code);
+      setFormMsg(friendlyError(err, 'Could not save the member. Please try again.'), true);
+    } finally {
+      if (submitBtn && document.contains(submitBtn)) submitBtn.disabled = false;
+    }
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Membership plans (public homepage reads this collection via the API)
+   -------------------------------------------------------------------------- */
+
+function planSortValue(p) {
+  const order = Number(p.order);
+  return Number.isFinite(order) ? order : (Number(p.days) || 0);
+}
+
+async function renderPlans() {
+  const snap = await db.collection('plans').get();
+  const arr = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => planSortValue(a) - planSortValue(b)
+      || (Number(a.days) || 0) - (Number(b.days) || 0)
+      || String(a.name || '').localeCompare(String(b.name || '')));
+
+  content().innerHTML = `
+    <div class="search-bar" style="flex-wrap:wrap;align-items:center">
+      <p style="flex:1;min-width:200px;margin:0;color:var(--muted);font-size:14px">Plans saved here are the only source for prices on the public website. Nothing is hardcoded or auto-created.</p>
+      <button class="btn btn-gold" id="addPlanBtn" type="button" style="width:auto">+ Add Plan</button>
+    </div>
+    ${arr.length ? `<div class="card"><table>
+      <thead><tr><th>Name</th><th>Duration (days)</th><th>Price</th><th>Website label</th><th>Order</th><th>Website</th><th>Actions</th></tr></thead>
+      <tbody>${arr.map((p) => `<tr>
+        <td>${esc(p.name)}${p.popular === true ? ' <span class="badge badge--gold">Popular</span>' : ''}</td>
+        <td>${esc(p.days)}</td>
+        <td>${esc(money(p.price))}</td>
+        <td>${esc(p.durationLabel || '—')}</td>
+        <td>${esc(Number.isFinite(Number(p.order)) ? Number(p.order) : '—')}</td>
+        <td>${p.active === false ? '<span class="badge badge--off">Hidden</span>' : '<span class="badge badge--on">Visible</span>'}</td>
+        <td><div class="row-actions">
+          <button class="btn btn-sm" type="button" data-action="edit" data-id="${esc(p.id)}">Edit</button>
+          <button class="btn btn-sm btn-danger" type="button" data-action="delete" data-id="${esc(p.id)}">Del</button>
+        </div></td>
+      </tr>`).join('')}</tbody>
+    </table></div>` : `<div class="card"><div class="empty-box">
+      <strong>No membership plans yet</strong>
+      <p>Add your real plans with their name, duration and price. Until then, the public homepage shows a clear contact message instead of any price.</p>
+    </div></div>`}`;
+
+  const addBtn = $('#addPlanBtn');
+  if (addBtn) addBtn.addEventListener('click', () => planForm());
+
+  bindActions(content(), async (action, id) => {
+    if (action === 'edit') {
+      const d = await db.collection('plans').doc(id).get();
+      if (!d.exists) { toast('Plan not found.'); return; }
+      planForm({ id: d.id, ...d.data() });
+    } else if (action === 'delete') {
+      const d = await db.collection('plans').doc(id).get();
+      if (!d.exists) { toast('Plan not found.'); return; }
+      const name = d.data().name || 'this plan';
+      if (!confirm(`Delete plan "${name}"? It will be removed from the public website too.`)) return;
+      await db.collection('plans').doc(id).delete();
+      toast('Plan deleted');
+      await renderPlans();
+    }
+  });
+}
+
+function planForm(p = null) {
+  const benefitsText = Array.isArray(p?.benefits)
+    ? p.benefits.join('\n')
+    : (typeof p?.benefits === 'string' ? p.benefits : '');
+  const isActive = p ? p.active !== false : true;
+  const isPopular = p?.popular === true;
+  const orderValue = p && Number.isFinite(Number(p.order)) ? Number(p.order) : '';
+
+  showModal(`
+    <h3>${p ? 'Edit' : 'Add'} Plan</h3>
+    <form id="planForm">
+      <div class="form-group"><label for="pfName">Name</label><input id="pfName" name="name" value="${esc(p?.name || '')}" maxlength="80" required></div>
+      <div class="form-row">
+        <div class="form-group"><label for="pfDays">Duration (days)</label><input id="pfDays" type="number" name="days" min="1" step="1" value="${esc(p?.days ?? 30)}" required></div>
+        <div class="form-group"><label for="pfPrice">Price (₹)</label><input id="pfPrice" type="number" name="price" min="0" step="0.01" value="${esc(p?.price ?? '')}" required></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="pfLabel">Website duration label (optional)</label><input id="pfLabel" name="durationLabel" maxlength="40" value="${esc(p?.durationLabel || '')}" placeholder="e.g. 3 Months"><span class="field-help">Shown on the plan card. If blank, it is derived from the number of days.</span></div>
+        <div class="form-group"><label for="pfOrder">Order on website (optional)</label><input id="pfOrder" type="number" name="order" step="1" value="${esc(orderValue)}" placeholder="Defaults to duration in days"><span class="field-help">Lower numbers appear first.</span></div>
+      </div>
+      <div class="form-group"><label for="pfBenefits">Benefits (optional, one per line)</label><textarea id="pfBenefits" name="benefits" rows="4" placeholder="Full gym floor access&#10;Locker &amp; shower access">${esc(benefitsText)}</textarea><span class="field-help">Up to 12 lines. Leave blank to hide the benefits list for this plan.</span></div>
+      <div class="form-group">
+        <div class="check-row">
+          <label class="check-label"><input type="checkbox" name="popular"${isPopular ? ' checked' : ''}> Show as “Popular” on the website</label>
+          <label class="check-label"><input type="checkbox" name="active"${isActive ? ' checked' : ''}> Visible on the website</label>
+        </div>
+      </div>
+      <button type="submit" class="btn btn-gold">Save</button>
+    </form>`);
+
+  const form = $('#planForm');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const name = String(form.elements.name.value || '').trim();
+    const days = Number(form.elements.days.value);
+    const price = Number(form.elements.price.value);
+    if (!name || !Number.isFinite(days) || days < 1 || !Number.isFinite(price) || price < 0) {
+      toast('Enter a valid name, duration in days and price.');
+      return;
+    }
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const fd = new FormData(form);
+      const orderRaw = String(fd.get('order') || '').trim();
+      const benefits = String(fd.get('benefits') || '')
+        .split(/\r?\n/)
+        .map((line) => line.replace(/\s+/g, ' ').trim())
+        .filter(Boolean)
+        .slice(0, 12)
+        .map((line) => line.slice(0, 140));
+      const data = {
+        name: name.slice(0, 80),
+        days: Math.round(days),
+        price,
+        durationLabel: String(fd.get('durationLabel') || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+        benefits,
+        order: orderRaw !== '' && Number.isFinite(Number(orderRaw)) ? Number(orderRaw) : Math.round(days),
+        popular: fd.get('popular') === 'on',
+        active: fd.get('active') === 'on',
+        updatedAt: new Date().toISOString(),
+      };
+      if (p) {
+        await db.collection('plans').doc(p.id).update(data);
+        toast('Plan updated');
+      } else {
+        await db.collection('plans').add(data);
+        toast('Plan added');
+      }
+      closeModal();
+      await renderPlans();
+    } catch (err) {
+      console.error('Plan save failed:', err && err.code);
+      toast(friendlyError(err, 'Could not save the plan.'));
+      if (submitBtn && document.contains(submitBtn)) submitBtn.disabled = false;
+    }
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Website content editor (siteContent/main)
+   Public homepage reads this via /api/public-site-data; gymInfo/main stays
+   the verified core info used by Settings and the AI assistant.
+   -------------------------------------------------------------------------- */
+
+function isSafeLink(value) {
+  const s = String(value == null ? '' : value).trim();
+  if (!s) return true;
+  if (/^\/(?!\/)/.test(s)) return true;
+  try {
+    const u = new URL(s);
+    return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password;
+  } catch (_) {
+    return false;
+  }
+}
+
+function parseJsonArrayText(raw, label) {
+  const value = String(raw == null ? '' : raw).trim();
+  if (!value) return { value: [] };
+  let parsed;
+  try {
+    parsed = JSON.parse(value);
+  } catch (_) {
+    return { error: `${label}: this is not valid JSON. Check the commas, quotes and brackets, or clear the box to remove all items.` };
+  }
+  if (!Array.isArray(parsed)) {
+    return { error: `${label}: expected a list (JSON array) starting with [ and ending with ].` };
+  }
+  return { value: parsed };
+}
+
+function buildWebsiteContent(input, existingContact) {
+  const heroImageUrl = String(input.heroImageUrl || '').trim();
+  const aboutImageUrl = String(input.aboutImageUrl || '').trim();
+  const mapUrl = String(input.mapUrl || '').trim();
+  const socials = {
+    instagram: String(input.instagram || '').trim(),
+    facebook: String(input.facebook || '').trim(),
+    youtube: String(input.youtube || '').trim(),
+  };
+
+  const linkChecks = [
+    ['heroImageUrl', 'Hero image URL', heroImageUrl],
+    ['aboutImageUrl', 'About image URL', aboutImageUrl],
+    ['mapUrl', 'Map link', mapUrl],
+    ['instagram', 'Instagram link', socials.instagram],
+    ['facebook', 'Facebook link', socials.facebook],
+    ['youtube', 'YouTube link', socials.youtube],
+  ];
+  for (const [field, label, value] of linkChecks) {
+    if (!isSafeLink(value)) {
+      return { error: `${label} must be a full http:// or https:// link (or a /path on this site), or left blank.`, field };
+    }
+  }
+
+  // Facilities: [{ title, description, imageUrl }]
+  const facRes = parseJsonArrayText(input.facilitiesJson, 'Facilities');
+  if (facRes.error) return { error: facRes.error, field: 'facilitiesJson' };
+  const facilities = [];
+  for (let i = 0; i < facRes.value.length; i += 1) {
+    const item = facRes.value[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { error: `Facilities item ${i + 1} must be an object with a "title".`, field: 'facilitiesJson' };
+    }
+    const title = cleanText(item.title, 80);
+    if (!title) return { error: `Facilities item ${i + 1} needs a non-empty "title".`, field: 'facilitiesJson' };
+    const imageUrl = String(item.imageUrl || '').trim();
+    if (!isSafeLink(imageUrl)) {
+      return { error: `Facilities item ${i + 1}: "imageUrl" must be an http:// or https:// link, or left blank.`, field: 'facilitiesJson' };
+    }
+    facilities.push({ title, description: cleanText(item.description, 240), imageUrl });
+  }
+  if (facilities.length > 12) {
+    return { error: 'Facilities: the website shows up to 12 items. Please remove the extras.', field: 'facilitiesJson' };
+  }
+
+  // Trainers: [{ name, role, bio, imageUrl }]
+  const trRes = parseJsonArrayText(input.trainersJson, 'Trainers');
+  if (trRes.error) return { error: trRes.error, field: 'trainersJson' };
+  const trainers = [];
+  for (let i = 0; i < trRes.value.length; i += 1) {
+    const item = trRes.value[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { error: `Trainers item ${i + 1} must be an object with a "name".`, field: 'trainersJson' };
+    }
+    const name = cleanText(item.name, 80);
+    if (!name) return { error: `Trainers item ${i + 1} needs a non-empty "name".`, field: 'trainersJson' };
+    const imageUrl = String(item.imageUrl || '').trim();
+    if (!isSafeLink(imageUrl)) {
+      return { error: `Trainers item ${i + 1}: "imageUrl" must be an http:// or https:// link, or left blank.`, field: 'trainersJson' };
+    }
+    trainers.push({
+      name,
+      role: cleanText(item.role, 80),
+      bio: cleanText(item.bio, 280),
+      imageUrl,
+    });
+  }
+  if (trainers.length > 12) {
+    return { error: 'Trainers: the website shows up to 12 profiles. Please remove the extras.', field: 'trainersJson' };
+  }
+
+  // Gallery: [{ imageUrl, caption }]
+  const galRes = parseJsonArrayText(input.galleryJson, 'Gallery');
+  if (galRes.error) return { error: galRes.error, field: 'galleryJson' };
+  const gallery = [];
+  for (let i = 0; i < galRes.value.length; i += 1) {
+    const item = galRes.value[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { error: `Gallery item ${i + 1} must be an object with an "imageUrl".`, field: 'galleryJson' };
+    }
+    const imageUrl = String(item.imageUrl || '').trim();
+    if (!imageUrl || !isSafeLink(imageUrl)) {
+      return { error: `Gallery item ${i + 1} needs an "imageUrl" that starts with http:// or https://.`, field: 'galleryJson' };
+    }
+    gallery.push({ imageUrl, caption: cleanText(item.caption, 140) });
+  }
+  if (gallery.length > 30) {
+    return { error: 'Gallery: the website shows up to 30 photos. Please remove the extras.', field: 'galleryJson' };
+  }
+
+  // Testimonials: [{ name, message, rating }]
+  const tstRes = parseJsonArrayText(input.testimonialsJson, 'Testimonials');
+  if (tstRes.error) return { error: tstRes.error, field: 'testimonialsJson' };
+  const testimonials = [];
+  for (let i = 0; i < tstRes.value.length; i += 1) {
+    const item = tstRes.value[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { error: `Testimonial ${i + 1} must be an object with "name" and "message".`, field: 'testimonialsJson' };
+    }
+    const name = cleanText(item.name, 80);
+    const message = cleanText(item.message, 600);
+    if (!name || !message) {
+      return { error: `Testimonial ${i + 1} needs both a "name" and a "message".`, field: 'testimonialsJson' };
+    }
+    let rating = Number(item.rating);
+    if (!Number.isFinite(rating)) rating = 5;
+    rating = Math.min(5, Math.max(1, Math.round(rating)));
+    testimonials.push({ name, message, rating });
+  }
+  if (testimonials.length > 20) {
+    return { error: 'Testimonials: the website shows up to 20 stories. Please remove the extras.', field: 'testimonialsJson' };
+  }
+
+  const baseContact = existingContact && typeof existingContact === 'object' ? existingContact : {};
+  const contact = {
+    ...baseContact,
+    mapUrl,
+    socials: { ...(baseContact.socials && typeof baseContact.socials === 'object' ? baseContact.socials : {}), ...socials },
+  };
+
+  return {
+    data: {
+      heroImageUrl,
+      aboutImageUrl,
+      about: {
+        title: cleanText(input.aboutTitle, 140),
+        body: cleanMultiline(input.aboutBody, 900),
+      },
+      contact,
+      facilities,
+      trainers,
+      gallery,
+      testimonials,
+      updatedAt: new Date().toISOString(),
+    },
+  };
+}
+
+async function renderWebsite() {
+  const d = await db.collection('siteContent').doc('main').get();
+  const s = d.exists && d.data() && typeof d.data() === 'object' ? d.data() : {};
+  const about = s.about && typeof s.about === 'object' ? s.about : {};
+  const contact = s.contact && typeof s.contact === 'object' ? s.contact : {};
+  const socials = contact.socials && typeof contact.socials === 'object' ? contact.socials : {};
+  const jsonBox = (value) => esc(JSON.stringify(Array.isArray(value) ? value : [], null, 2));
+
+  content().innerHTML = `
+    <div class="card">
+      <h3>Website Content</h3>
+      <div class="editor-note">
+        Optional content for the public homepage. Leave a list empty (<code>[]</code>) to hide that section or show the honest “coming soon” state. Membership prices come from <b>Membership Plans</b>; phone, address, timings, email and WhatsApp come from <b>Gym Info</b>. Changes can take a few minutes to appear on the live site because of caching.
+      </div>
+      <form id="websiteForm" novalidate>
+        <div class="editor-section">
+          <h4>Images &amp; About section</h4>
+          <div class="form-row">
+            <div class="form-group"><label for="wcHero">Hero image URL (optional)</label><input id="wcHero" name="heroImageUrl" value="${esc(s.heroImageUrl || '')}" placeholder="https://..."><span class="field-help">Wide gym photo. Leave blank to keep the current default hero image.</span></div>
+            <div class="form-group"><label for="wcAboutImg">About image URL (optional)</label><input id="wcAboutImg" name="aboutImageUrl" value="${esc(s.aboutImageUrl || '')}" placeholder="https://..."><span class="field-help">Leave blank to keep the current default image.</span></div>
+          </div>
+          <div class="form-group"><label for="wcAboutTitle">About heading (optional)</label><input id="wcAboutTitle" name="aboutTitle" maxlength="140" value="${esc(about.title || '')}" placeholder="Built for strength. Driven by discipline."></div>
+          <div class="form-group"><label for="wcAboutBody">About paragraph (optional)</label><textarea id="wcAboutBody" name="aboutBody" rows="3" maxlength="900" placeholder="Short introduction shown in the About section.">${esc(about.body || '')}</textarea><span class="field-help">Leave blank to use the default About text.</span></div>
+        </div>
+
+        <div class="editor-section">
+          <h4>Map &amp; social links</h4>
+          <div class="form-group"><label for="wcMap">Google Maps link (optional)</label><input id="wcMap" name="mapUrl" value="${esc(contact.mapUrl || '')}" placeholder="https://maps.app.goo.gl/..."><span class="field-help">Leave blank to use an automatic Google Maps search for the gym name and address.</span></div>
+          <div class="form-row">
+            <div class="form-group"><label for="wcInstagram">Instagram link (optional)</label><input id="wcInstagram" name="instagram" value="${esc(socials.instagram || '')}" placeholder="https://instagram.com/..."></div>
+            <div class="form-group"><label for="wcFacebook">Facebook link (optional)</label><input id="wcFacebook" name="facebook" value="${esc(socials.facebook || '')}" placeholder="https://facebook.com/..."></div>
+          </div>
+          <div class="form-group"><label for="wcYoutube">YouTube link (optional)</label><input id="wcYoutube" name="youtube" value="${esc(socials.youtube || '')}" placeholder="https://youtube.com/..."></div>
+        </div>
+
+        <div class="editor-section">
+          <h4>Facilities</h4>
+          <div class="form-group">
+            <label for="wcFacilities">Facilities list (JSON, optional)</label>
+            <textarea id="wcFacilities" name="facilitiesJson" class="mono" rows="7" spellcheck="false" placeholder='[{"title":"Strength floor","description":"What it includes","imageUrl":""}]'>${jsonBox(s.facilities)}</textarea>
+            <span class="field-help">Up to 12 items: <code>{"title":"...","description":"...","imageUrl":"https://..."}</code>. Only list facilities that actually exist at the gym. Leave <code>[]</code> to show “Facility details are being updated”.</span>
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <h4>Trainers</h4>
+          <div class="form-group">
+            <label for="wcTrainers">Trainers list (JSON, optional)</label>
+            <textarea id="wcTrainers" name="trainersJson" class="mono" rows="6" spellcheck="false" placeholder='[{"name":"Trainer name","role":"Strength coach","bio":"Short bio","imageUrl":"https://..."}]'>${jsonBox(s.trainers)}</textarea>
+            <span class="field-help">Up to 12 profiles: <code>{"name":"...","role":"...","bio":"...","imageUrl":"https://..."}</code>. The Trainers section stays hidden until at least one profile is added.</span>
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <h4>Gallery</h4>
+          <div class="form-group">
+            <label for="wcGallery">Gallery photos (JSON, optional)</label>
+            <textarea id="wcGallery" name="galleryJson" class="mono" rows="7" spellcheck="false" placeholder='[{"imageUrl":"https://...","caption":"Photo caption"}]'>${jsonBox(s.gallery)}</textarea>
+            <span class="field-help">Up to 30 real gym photos: <code>{"imageUrl":"https://...","caption":"..."}</code>. <code>imageUrl</code> is required. Leave <code>[]</code> to show “Gallery coming soon”.</span>
+          </div>
+        </div>
+
+        <div class="editor-section">
+          <h4>Testimonials</h4>
+          <div class="form-group">
+            <label for="wcTestimonials">Member stories (JSON, optional)</label>
+            <textarea id="wcTestimonials" name="testimonialsJson" class="mono" rows="6" spellcheck="false" placeholder='[{"name":"Member name","message":"Their experience in their own words","rating":5}]'>${jsonBox(s.testimonials)}</textarea>
+            <span class="field-help">Up to 20 real member stories: <code>{"name":"...","message":"...","rating":5}</code> (rating 1–5). Only publish experiences you have permission to share. Leave <code>[]</code> to hide testimonials.</span>
+          </div>
+        </div>
+
+        <div class="row-actions" style="align-items:center">
+          <button type="submit" class="btn btn-gold" id="websiteSave" style="width:auto">Save Website Content</button>
+          <a class="btn btn-outline" href="/" target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;text-decoration:none">Preview Website ↗</a>
+        </div>
+        <p id="websiteMsg" class="status-line" role="status" hidden></p>
+      </form>
+    </div>`;
+
+  const form = $('#websiteForm');
+  const msg = $('#websiteMsg');
+  const saveBtn = $('#websiteSave');
+
+  const setMsg = (text, isError) => {
+    if (!msg) return;
+    msg.textContent = text || '';
+    msg.hidden = !text;
+    msg.className = 'status-line ' + (isError ? 'error-text' : 'success-text');
+  };
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    setMsg('', false);
+    const fieldValue = (name) => {
+      const el = form.elements[name];
+      return el ? String(el.value || '') : '';
+    };
+    const input = {
+      heroImageUrl: fieldValue('heroImageUrl'),
+      aboutImageUrl: fieldValue('aboutImageUrl'),
+      aboutTitle: fieldValue('aboutTitle'),
+      aboutBody: fieldValue('aboutBody'),
+      mapUrl: fieldValue('mapUrl'),
+      instagram: fieldValue('instagram'),
+      facebook: fieldValue('facebook'),
+      youtube: fieldValue('youtube'),
+      facilitiesJson: fieldValue('facilitiesJson'),
+      trainersJson: fieldValue('trainersJson'),
+      galleryJson: fieldValue('galleryJson'),
+      testimonialsJson: fieldValue('testimonialsJson'),
+    };
+
+    const result = buildWebsiteContent(input, contact);
+    if (result.error) {
+      setMsg(result.error, true);
+      const field = result.field && form.elements[result.field];
+      if (field && typeof field.focus === 'function') field.focus();
+      return;
+    }
+
+    const originalLabel = saveBtn ? saveBtn.textContent : '';
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
+    try {
+      await db.collection('siteContent').doc('main').set(result.data, { merge: true });
+      setMsg('Website content saved. The live homepage may take a few minutes to show the update.', false);
+    } catch (err) {
+      console.error('Website content save failed:', err && err.code);
+      setMsg(friendlyError(err, 'Could not save website content. Please try again.'), true);
+    } finally {
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = originalLabel || 'Save Website Content'; }
+    }
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Payments
+   -------------------------------------------------------------------------- */
+
+async function renderPayments() {
+  const [paySnap, membersSnap] = await Promise.all([
+    db.collection('payments').get(),
+    db.collection('members').get(),
+  ]);
+  const arr = paySnap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))
+      || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+  const mOpts = membersSnap.docs.map((d) => {
+    const m = d.data();
+    return `<option value="${esc(d.id)}" data-mid="${esc(m.memberId || '')}">${esc(m.name || 'Unnamed')} (${esc(m.memberId || '')})</option>`;
+  }).join('');
+
+  content().innerHTML = `
+    <button class="btn btn-gold" id="addPayBtn" type="button" style="margin-bottom:12px;max-width:240px">+ Record Payment</button>
+    <div class="card"><table>
+      <thead><tr><th>Date</th><th>Receipt</th><th>Member</th><th>Amount</th><th>Method</th><th>Applied To</th><th>Notes</th></tr></thead>
+      <tbody>${arr.length ? arr.map((p) => `<tr><td>${esc(fmtDate(p.date))}</td><td>${esc(p.receiptNo)}</td><td>${esc(p.memberName)}</td><td>${esc(money(p.amount))}</td><td>${esc(p.method)}</td><td>${esc(p.paymentType || 'Payment')}${p.planName ? ` · ${esc(p.planName)}` : ''}${p.expiryDate ? ` · valid to ${esc(fmtDate(p.expiryDate))}` : ''}</td><td>${esc(p.notes || '')}</td></tr>`).join('') : '<tr><td colspan="7">No payments recorded yet.</td></tr>'}</tbody>
+    </table></div>`;
+
+  const addBtn = $('#addPayBtn');
+  if (addBtn) addBtn.addEventListener('click', () => paymentForm(mOpts));
+}
+
+function paymentForm(mOpts) {
+  if (!mOpts) {
+    showModal('<h3>No members yet</h3><p>Add a member before recording a payment. Then re-open Payments.</p>');
+    return;
+  }
+  const idempotencyKey = randomKey();
+  showModal(`
+    <h3>Record Payment</h3>
+    <form id="payForm" novalidate>
+      <div class="form-group"><label for="payMember">Member</label><select name="memberDocId" id="payMember">${mOpts}</select></div>
+      <div class="form-row">
+        <div class="form-group"><label for="payAmount">Amount (₹)</label><input id="payAmount" type="number" name="amount" min="0.01" step="0.01" required></div>
+        <div class="form-group"><label for="payMethod">Method</label><select id="payMethod" name="method"><option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option></select></div>
+      </div>
+      <div class="form-group"><label for="payDate">Date</label><input id="payDate" type="date" name="date" value="${esc(today())}" required></div>
+      <div class="form-group"><label for="payNotes">Notes</label><textarea id="payNotes" name="notes" maxlength="300"></textarea></div>
+      <p class="field-help">Payments are applied to the member's current membership period when one exists. The payment, member totals and period payment status are saved together.</p>
+      <p id="payMsg" class="status-line" role="status" hidden></p>
+      <div class="modal-actions">
+        <button type="submit" class="btn btn-gold">Save &amp; Print Receipt</button>
+        <button type="button" class="btn btn-outline" id="payCancel">Cancel</button>
+      </div>
+    </form>`);
+
+  const form = $('#payForm');
+  const msg = $('#payMsg');
+  const setMsg = (text, isError) => {
+    if (!msg) return;
+    msg.textContent = text || '';
+    msg.hidden = !text;
+    msg.className = 'status-line ' + (isError ? 'error-text' : 'success-text');
+  };
+  const cancel = $('#payCancel');
+  if (cancel) cancel.addEventListener('click', closeModal);
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setMsg('', false);
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const fd = new FormData(form);
+      const memberDocId = String(fd.get('memberDocId') || '');
+      const amount = Number(fd.get('amount'));
+      const date = String(fd.get('date') || today());
+      if (!memberDocId) { setMsg('Select a member.', true); return; }
+      if (!Number.isFinite(amount) || amount <= 0) { setMsg('Enter a valid payment amount.', true); return; }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { setMsg('Enter a valid payment date.', true); return; }
+      const res = await authorizedPost('/api/record-payment', {
+        memberDocId,
+        amount,
+        method: String(fd.get('method') || 'Cash'),
+        date,
+        notes: String(fd.get('notes') || '').trim(),
+        idempotencyKey,
+      });
+      const receipt = { ...(res.payment || {}), receiptNo: res.receiptNo, member: res.member || {}, period: res.period || null };
+      toast('Payment recorded');
+      closeModal();
+      printReceipt(receipt);
+      await renderPayments();
+    } catch (err) {
+      console.error('Payment save failed:', err && err.code);
+      setMsg(friendlyError(err, 'Could not record the payment.'), true);
+      if (submitBtn && document.contains(submitBtn)) submitBtn.disabled = false;
+    }
+  });
+}
+
+function printReceipt(p) {
+  const w = window.open('', '_blank');
+  if (!w) { toast('Allow pop-ups to print the receipt.'); return; }
+  const member = p.member || {};
+  const totalFee = Number.isFinite(Number(member.totalFee)) ? Number(member.totalFee) : (Number(p.totalFee) || 0);
+  // `member` is the post-payment snapshot returned by the backend.
+  const paidAfter = Number.isFinite(Number(member.amountPaid)) ? Number(member.amountPaid) : (Number(p.paidAfter) || 0);
+  const pending = Number.isFinite(Number(member.pendingBalance)) ? Number(member.pendingBalance) : Math.max(0, totalFee - paidAfter);
+  const amount = Number(p.amount) || 0;
+  const periodLine = p.period && p.period.planName
+    ? `<p>Applied To: ${esc(p.period.planName)} (valid to ${esc(fmtDate(p.period.expiryDate))})</p>`
+    : '';
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Receipt ${esc(p.receiptNo)}</title></head><body style="font-family:Arial;padding:20px">
+    <h2>IRONX FITNESS CLUB – UNISEX</h2>
+    <p>Shastri Nagar, Opposite 199 Store, Batala, Punjab | 9779767776</p>
+    <hr>
+    <h3>Fee Receipt</h3>
+    <p>Receipt No: ${esc(p.receiptNo)}</p>
+    <p>Date: ${esc(fmtDate(p.date))}</p>
+    <p>Member: ${esc(member.name)} (${esc(member.memberId)})</p>
+    ${periodLine}
+    <p>Amount Paid: ${esc(money(amount))}</p>
+    <p>Method: ${esc(p.method)}</p>
+    <p>Total Fee: ${esc(money(totalFee))} | Paid: ${esc(money(paidAfter))} | Pending: ${esc(money(pending))}</p>
+    <hr><p>Thank you!</p>
+    <script>window.print();<\/script>
+  </body></html>`);
+  w.document.close();
+}
+
+/* --------------------------------------------------------------------------
+   Daily register
+   -------------------------------------------------------------------------- */
+
+function csvCell(value) {
+  let s = value == null ? '' : String(value);
+  // Prevent spreadsheet formula injection in exported files.
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+function rowsToCsv(header, rows) {
+  return [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
+}
+
+function download(content, fn, type) {
+  const b = new Blob([content], { type });
+  const u = URL.createObjectURL(b);
+  const a = document.createElement('a');
+  a.href = u;
+  a.download = fn;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(u), 1000);
+}
+
+async function renderDailyRegister() {
+  content().innerHTML = `
+    <div class="search-bar">
+      <input type="date" id="drDate" value="${esc(today())}" aria-label="Register date">
+      <button class="btn btn-gold" id="drLoad" type="button" style="width:auto">Load</button>
+      <button class="btn btn-sm" id="drExport" type="button">Export CSV</button>
+    </div>
+    <div class="grid" id="drStats"></div>
+    <div class="card"><table id="drTable">
+      <thead><tr><th>Time</th><th>Member</th><th>Member ID</th><th>Plan</th><th>Fee Status</th><th>Pending (₹)</th></tr></thead>
+      <tbody></tbody>
+    </table></div>`;
+
+  async function load() {
+    const d = String($('#drDate')?.value || today());
+    const [att, members] = await Promise.all([
+      db.collection('attendance').where('date', '==', d).get(),
+      db.collection('members').get(),
+    ]);
+    const mMap = {};
+    members.docs.forEach((x) => { const m = x.data(); mMap[m.memberId] = m; });
+    const rows = att.docs.map((x) => {
+      const a = x.data();
+      const m = mMap[a.memberId] || {};
+      return {
+        time: a.time || '',
+        name: a.memberName || m.name || '',
+        mid: a.memberId || '',
+        plan: m.plan || '',
+        pending: Number(m.pendingBalance) || 0,
+      };
+    });
+    const paid = rows.filter((r) => r.pending <= 0).length;
+    const pending = rows.filter((r) => r.pending > 0).length;
+    $('#drStats').innerHTML = `
+      <div class="stat"><div class="label">Total Check-ins</div><div class="value">${rows.length}</div></div>
+      <div class="stat"><div class="label">Fee Paid</div><div class="value" style="color:var(--success)">${paid}</div></div>
+      <div class="stat"><div class="label">Fee Pending</div><div class="value" style="color:var(--danger)">${pending}</div></div>`;
+    $('#drTable tbody').innerHTML = rows.length ? rows.map((r) => `<tr>
+      <td>${esc(r.time)}</td><td>${esc(r.name)}</td><td>${esc(r.mid)}</td><td>${esc(r.plan)}</td>
+      <td>${r.pending <= 0 ? '<span style="color:var(--success)">Paid</span>' : '<span style="color:var(--danger)">Pending</span>'}</td>
+      <td>${esc(money(r.pending))}</td>
+    </tr>`).join('') : '<tr><td colspan="6">No check-ins on this date.</td></tr>';
+    $('#drExport').onclick = () => {
+      const csv = rowsToCsv(
+        ['Time', 'Member', 'MemberID', 'Plan', 'FeeStatus', 'Pending'],
+        rows.map((r) => [r.time, r.name, r.mid, r.plan, r.pending <= 0 ? 'Paid' : 'Pending', r.pending])
+      );
+      download(csv, 'dailyregister_' + d + '.csv', 'text/csv;charset=utf-8;');
+    };
+  }
+  $('#drLoad').addEventListener('click', () => load().catch((err) => {
+    console.error('Daily register load failed:', err && err.code);
+    toast(friendlyError(err, 'Could not load the daily register.'));
+  }));
+  await load();
+}
+
+/* --------------------------------------------------------------------------
+   Attendance
+   -------------------------------------------------------------------------- */
+
+async function renderAttendance() {
+  content().innerHTML = `
+    <div class="search-bar">
+      <input id="attSearch" placeholder="Search member by name/phone/ID" aria-label="Search members to check in">
+      <button class="btn btn-gold" id="checkinBtn" type="button" style="width:auto">Check In</button>
+    </div>
+    <div class="card">
+      <h3>Today's Attendance (${esc(today())})</h3>
+      <table id="attTable"><thead><tr><th>Member</th><th>Member ID</th><th>Time</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card"><h3>Member Attendance History</h3>
+      <div class="search-bar"><input id="histSearch" placeholder="Member ID" aria-label="Member ID for attendance history"><button class="btn btn-sm" id="histBtn" type="button">View</button></div>
+      <div id="histOut"></div>
+    </div>`;
+  await loadTodayAtt();
+  $('#checkinBtn').addEventListener('click', () => checkin());
+  $('#histBtn').addEventListener('click', async () => {
+    const mid = String($('#histSearch')?.value || '').trim();
+    const out = $('#histOut');
+    if (!mid) { if (out) out.innerHTML = '<p>Enter a Member ID to view history.</p>'; return; }
+    const snap = await db.collection('attendance').where('memberId', '==', mid).get();
+    const rows = snap.docs.map((d) => d.data()).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    if (out) out.innerHTML = rows.length ? '<ul>' + rows.map((r) => `<li>${esc(fmtDate(r.date))} ${esc(r.time || '')}</li>`).join('') + '</ul>' : '<p>No attendance records found for this Member ID.</p>';
+  });
+}
+
+async function loadTodayAtt() {
+  const snap = await db.collection('attendance').where('date', '==', today()).get();
+  const tb = $('#attTable tbody');
+  if (!tb) return;
+  const rows = snap.docs.map((d) => d.data());
+  tb.innerHTML = rows.length
+    ? rows.map((a) => `<tr><td>${esc(a.memberName)}</td><td>${esc(a.memberId)}</td><td>${esc(a.time)}</td></tr>`).join('')
+    : '<tr><td colspan="3">No check-ins yet today.</td></tr>';
+}
+
+async function checkin() {
+  const q = prompt('Enter name, phone or Member ID:');
+  if (!q) return;
+  const snap = await db.collection('members').get();
+  const needle = q.trim().toLowerCase();
+  const m = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .find((x) => String(x.name || '').toLowerCase().includes(needle) || String(x.phone || '') === q.trim() || String(x.memberId || '').toLowerCase() === needle);
+  if (!m) { toast('Member not found'); return; }
+  const dateStr = today();
+  const dup = await db.collection('attendance').where('memberId', '==', m.memberId).where('date', '==', dateStr).get();
+  if (!dup.empty) { toast('Already checked in today'); return; }
+  const now = new Date();
+  const time = now.toLocaleTimeString('en-IN', { timeZone: IST_TZ });
+  await db.collection('attendance').add({ memberDocId: m.id, memberId: m.memberId, memberName: m.name, date: dateStr, time, createdAt: now.toISOString() });
+  toast(m.name + ' checked in');
+  await loadTodayAtt();
+}
+
+/* --------------------------------------------------------------------------
+   Expenses
+   -------------------------------------------------------------------------- */
+
+async function renderExpenses() {
+  const snap = await db.collection('expenses').get();
+  const arr = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  content().innerHTML = `
+    <button class="btn btn-gold" id="addExpBtn" type="button" style="margin-bottom:12px;max-width:220px">+ Add Expense</button>
+    <div class="card"><table>
+      <thead><tr><th>Date</th><th>Category</th><th>Amount</th><th>Description</th></tr></thead>
+      <tbody>${arr.length ? arr.map((e) => `<tr><td>${esc(fmtDate(e.date))}</td><td>${esc(e.category)}</td><td>${esc(money(e.amount))}</td><td>${esc(e.description || '')}</td></tr>`).join('') : '<tr><td colspan="4">No expenses recorded yet.</td></tr>'}</tbody>
+    </table></div>`;
+  $('#addExpBtn').addEventListener('click', () => expenseForm());
+}
+
+function expenseForm() {
+  showModal(`
+    <h3>Add Expense</h3>
+    <form id="expForm">
+      <div class="form-row">
+        <div class="form-group"><label for="expDate">Date</label><input id="expDate" type="date" name="date" value="${esc(today())}" required></div>
+        <div class="form-group"><label for="expCategory">Category</label><select id="expCategory" name="category"><option>Rent</option><option>Electricity</option><option>Trainer Salary</option><option>Equipment</option><option>Repairs</option><option>Cleaning</option><option>Marketing</option><option>Other</option></select></div>
+      </div>
+      <div class="form-group"><label for="expAmount">Amount (₹)</label><input id="expAmount" type="number" name="amount" min="0.01" step="0.01" required></div>
+      <div class="form-group"><label for="expDesc">Description</label><textarea id="expDesc" name="description"></textarea></div>
+      <button type="submit" class="btn btn-gold">Save</button>
+    </form>`);
+  const form = $('#expForm');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const fd = new FormData(form);
+      const amount = Number(fd.get('amount'));
+      if (!Number.isFinite(amount) || amount <= 0) { toast('Enter a valid expense amount.'); return; }
+      await db.collection('expenses').add({
+        date: String(fd.get('date') || today()),
+        category: String(fd.get('category') || 'Other'),
+        amount,
+        description: String(fd.get('description') || '').trim(),
+        createdAt: new Date().toISOString(),
+      });
+      toast('Expense added');
+      closeModal();
+      await renderExpenses();
+    } catch (err) {
+      console.error('Expense save failed:', err && err.code);
+      toast(friendlyError(err, 'Could not save the expense.'));
+    } finally {
+      if (submitBtn && document.contains(submitBtn)) submitBtn.disabled = false;
+    }
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Staff & salary
+   -------------------------------------------------------------------------- */
+
+async function renderStaff() {
+  const [snap, sh] = await Promise.all([
+    db.collection('staff').get(),
+    db.collection('salaryPayments').get(),
+  ]);
+  const arr = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const salaryHistory = sh.docs
+    .map((d) => d.data())
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const totalSalary = arr.reduce((s, x) => s + (Number(x.salary) || 0), 0);
+
+  content().innerHTML = `
+    <div class="search-bar" style="flex-wrap:wrap">
+      <span style="flex:1;min-width:180px">Total Monthly Salary: <b>${esc(money(totalSalary))}</b></span>
+      <button class="btn btn-gold" id="addStaffBtn" type="button" style="width:auto">+ Add Staff</button>
+      <button class="btn btn-sm" id="printStaffBtn" type="button">🖨 Print Staff List</button>
+    </div>
+    <div class="card"><table>
+      <thead><tr><th>Name</th><th>Role</th><th>Phone</th><th>Salary</th><th>Joining</th><th>Actions</th></tr></thead>
+      <tbody>${arr.length ? arr.map((s) => `<tr>
+        <td>${esc(s.name)}</td><td>${esc(s.role)}</td><td>${esc(s.phone || '')}</td><td>${esc(money(s.salary))}</td><td>${esc(fmtDate(s.joiningDate))}</td>
+        <td><div class="row-actions">
+          <button class="btn btn-sm" type="button" data-action="pay" data-id="${esc(s.id)}">Pay Salary</button>
+          <button class="btn btn-sm btn-danger" type="button" data-action="delete" data-id="${esc(s.id)}">Del</button>
+        </div></td>
+      </tr>`).join('') : '<tr><td colspan="6">No staff added yet.</td></tr>'}</tbody>
+    </table></div>
+    <div class="card"><h3>Salary Payment History</h3><table id="salTable"><thead><tr><th>Date</th><th>Staff</th><th>Amount</th><th>Method</th></tr></thead><tbody>
+      ${salaryHistory.length ? salaryHistory.map((p) => `<tr><td>${esc(fmtDate(p.date))}</td><td>${esc(p.staffName)}</td><td>${esc(money(p.amount))}</td><td>${esc(p.method)}</td></tr>`).join('') : '<tr><td colspan="4">No salary payments recorded yet.</td></tr>'}
+    </tbody></table></div>`;
+
+  $('#addStaffBtn').addEventListener('click', () => staffForm());
+  $('#printStaffBtn').addEventListener('click', () => {
+    const w = window.open('', '_blank');
+    if (!w) { toast('Allow pop-ups to print the staff list.'); return; }
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>IRONX Staff List</title></head><body style="font-family:Arial;padding:20px">
+      <h2>IRONX FITNESS CLUB - Staff List</h2>
+      <table border="1" cellpadding="8" style="border-collapse:collapse;width:100%">
+        <tr><th>Name</th><th>Role</th><th>Phone</th><th>Salary</th><th>Joining</th></tr>
+        ${arr.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.role)}</td><td>${esc(s.phone || '')}</td><td>${esc(money(s.salary))}</td><td>${esc(fmtDate(s.joiningDate))}</td></tr>`).join('')}
+      </table>
+      <script>window.print();<\/script>
+    </body></html>`);
+    w.document.close();
+  });
+
+  bindActions(content(), async (action, id) => {
+    if (action === 'pay') await payStaff(id);
+    else if (action === 'delete') await deleteStaff(id);
+  });
+}
+
+async function payStaff(id) {
+  const d = await db.collection('staff').doc(id).get();
+  if (!d.exists) { toast('Staff member not found.'); return; }
+  const s = d.data();
+  const name = s.name || 'staff';
+  const sal = Number(s.salary) || 0;
+  const amt = prompt('Salary amount for ' + name + ' (default ' + sal + '):', String(sal));
+  if (amt === null || amt === '') return;
+  const amount = Number(amt);
+  if (!Number.isFinite(amount) || amount <= 0) { toast('Enter a valid salary amount.'); return; }
+  const method = prompt('Method (Cash/UPI/Card/Bank):', 'Cash') || 'Cash';
+  const dateStr = today();
+  const now = new Date().toISOString();
+  await db.collection('salaryPayments').add({ staffId: id, staffName: name, amount, method, date: dateStr, createdAt: now });
+  await db.collection('expenses').add({ date: dateStr, category: 'Trainer Salary', amount, description: 'Salary - ' + name, createdAt: now });
+  toast('Salary paid');
+  await renderStaff();
+}
+
+async function deleteStaff(id) {
+  const d = await db.collection('staff').doc(id).get();
+  if (!d.exists) { toast('Staff member not found.'); return; }
+  const name = d.data().name || 'this staff member';
+  if (!confirm(`Delete staff "${name}"?`)) return;
+  await db.collection('staff').doc(id).delete();
+  toast('Staff deleted');
+  await renderStaff();
+}
+
+function staffForm(s = null) {
+  const roles = ['Trainer', 'Cleaning', 'Receptionist', 'Manager', 'Other'];
+  const role = s?.role || 'Trainer';
+  const roleList = roles.includes(role) ? roles : [role, ...roles];
+  showModal(`
+    <h3>${s ? 'Edit' : 'Add'} Staff</h3>
+    <form id="staffForm">
+      <div class="form-row">
+        <div class="form-group"><label for="sfName">Name</label><input id="sfName" name="name" value="${esc(s?.name || '')}" required></div>
+        <div class="form-group"><label for="sfRole">Role</label><select id="sfRole" name="role">${optionList(roleList, role)}</select></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label for="sfPhone">Phone</label><input id="sfPhone" name="phone" value="${esc(s?.phone || '')}"></div>
+        <div class="form-group"><label for="sfSalary">Monthly Salary (₹)</label><input id="sfSalary" type="number" name="salary" min="0" step="0.01" value="${esc(s?.salary ?? 0)}" required></div>
+      </div>
+      <div class="form-group"><label for="sfJoining">Joining Date</label><input id="sfJoining" type="date" name="joiningDate" value="${esc(s?.joiningDate || today())}" required></div>
+      <div class="form-group"><label for="sfNotes">Notes</label><textarea id="sfNotes" name="notes">${esc(s?.notes || '')}</textarea></div>
+      <button type="submit" class="btn btn-gold">Save</button>
+    </form>`);
+  const form = $('#staffForm');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const fd = new FormData(form);
+      const name = String(fd.get('name') || '').trim();
+      const salary = Number(fd.get('salary'));
+      if (!name || !Number.isFinite(salary) || salary < 0) { toast('Enter a valid name and monthly salary.'); return; }
+      const data = {
+        name,
+        role: String(fd.get('role') || 'Trainer'),
+        phone: String(fd.get('phone') || '').trim(),
+        salary,
+        joiningDate: String(fd.get('joiningDate') || today()),
+        notes: String(fd.get('notes') || '').trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      if (s) {
+        await db.collection('staff').doc(s.id).update(data);
+      } else {
+        data.createdAt = data.updatedAt;
+        await db.collection('staff').add(data);
+      }
+      toast('Saved');
+      closeModal();
+      await renderStaff();
+    } catch (err) {
+      console.error('Staff save failed:', err && err.code);
+      toast(friendlyError(err, 'Could not save the staff member.'));
+    } finally {
+      if (submitBtn && document.contains(submitBtn)) submitBtn.disabled = false;
+    }
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Reports & exports
+   -------------------------------------------------------------------------- */
+
+async function renderReports() {
+  content().innerHTML = `
+    <div class="card">
+      <h3>Reports</h3>
+      <div class="row-actions">
+        <button class="btn btn-sm" id="r1" type="button">Monthly Collection CSV</button>
+        <button class="btn btn-sm" id="r2" type="button">Pending Payments CSV</button>
+        <button class="btn btn-sm" id="r3" type="button">Active Members CSV</button>
+        <button class="btn btn-sm" id="r4" type="button">Expired Members CSV</button>
+        <button class="btn btn-sm" id="r5" type="button">Download JSON Backup</button>
+      </div>
+    </div>`;
+  const run = (fn) => () => Promise.resolve().then(fn).catch((err) => {
+    console.error('Export failed:', err && err.code);
+    toast(friendlyError(err, 'Export failed.'));
+  });
+  $('#r1').onclick = run(() => exportCSV('payments', 'payments.csv'));
+  $('#r2').onclick = run(exportPending);
+  $('#r3').onclick = run(() => exportMembers((m) => {
+    const status = deriveMemberStatus(m, today());
+    return status === 'Active' || status === 'Expiring Soon';
+  }, 'active.csv'));
+  $('#r4').onclick = run(() => exportMembers((m) => deriveMemberStatus(m, today()) === 'Expired', 'expired.csv'));
+  $('#r5').onclick = run(backupJSON);
+}
+
+function csvValue(value) {
+  if (value && typeof value === 'object') return JSON.stringify(value);
+  return value;
+}
+
+async function exportCSV(col, fn) {
+  const snap = await db.collection(col).get();
+  const rows = snap.docs.map((d) => d.data());
+  if (!rows.length) { toast('No data'); return; }
+  const keySet = new Set();
+  rows.forEach((r) => Object.keys(r).forEach((k) => keySet.add(k)));
+  const keys = Array.from(keySet);
+  const csv = rowsToCsv(keys, rows.map((r) => keys.map((k) => csvValue(r[k]))));
+  download(csv, fn, 'text/csv;charset=utf-8;');
+  toast('Export ready');
+}
+
+async function exportPending() {
+  const snap = await db.collection('members').get();
+  const rows = snap.docs.map((d) => d.data()).filter((m) => (Number(m.pendingBalance) || 0) > 0);
+  const keys = ['memberId', 'name', 'phone', 'pendingBalance', 'expiryDate'];
+  const csv = rowsToCsv(keys, rows.map((r) => keys.map((k) => r[k] ?? '')));
+  download(csv, 'pending.csv', 'text/csv;charset=utf-8;');
+  toast(rows.length ? 'Export ready' : 'No pending payments');
+}
+
+async function exportMembers(filter, fn) {
+  const snap = await db.collection('members').get();
+  const rows = snap.docs.map((d) => d.data()).filter(filter);
+  const keys = ['memberId', 'name', 'phone', 'plan', 'startDate', 'expiryDate', 'totalFee', 'amountPaid', 'pendingBalance'];
+  const csv = rowsToCsv(keys, rows.map((r) => keys.map((k) => r[k] ?? '')));
+  download(csv, fn, 'text/csv;charset=utf-8;');
+  toast(rows.length ? 'Export ready' : 'No matching members');
+}
+
+async function backupJSON() {
+  const cols = [
+    'members', 'membershipPeriods', 'plans', 'payments', 'attendance', 'leads',
+    'expenses', 'staff', 'salaryPayments', 'gymInfo', 'siteContent',
+    'staffAttendance', 'staffTasks', 'reminders',
+  ];
+  const out = {};
+  for (const c of cols) {
+    const s = await db.collection(c).get();
+    out[c] = s.docs.map((d) => ({ id: d.id, ...d.data() }));
+  }
+  download(JSON.stringify(out, null, 2), 'backup.json', 'application/json');
+  toast('Backup downloaded');
+}
+
+/* --------------------------------------------------------------------------
+   Gym info (verified knowledge base for the AI assistant + public contact)
+   -------------------------------------------------------------------------- */
+
+async function renderSettings() {
+  const d = await db.collection('gymInfo').doc('main').get();
+  const g = d.exists && d.data() && typeof d.data() === 'object' ? d.data() : {};
+  const plans = Array.isArray(g.plans) ? g.plans : [];
+  const offers = Array.isArray(g.offers) ? g.offers : [];
+  const policies = Array.isArray(g.policies) ? g.policies : [];
+  const faqs = Array.isArray(g.faqs) ? g.faqs : [];
+
+  content().innerHTML = `
+    <div class="card">
+      <h3>Gym Info (Verified — used by AI Assistant &amp; public contact details)</h3>
+      <div class="editor-note">
+        Phone, address, timings, email and WhatsApp saved here are used by the AI assistant and the public homepage. Public membership prices come from the <b>Membership Plans</b> section, not from the Plans JSON below.
+      </div>
+      <form id="gymInfoForm">
+        <div class="form-row">
+          <div class="form-group"><label for="giClub">Club Name</label><input id="giClub" name="clubName" value="${esc(g.clubName || 'IRONX FITNESS CLUB – UNISEX')}" required></div>
+          <div class="form-group"><label for="giPhone">Phone</label><input id="giPhone" name="phone" value="${esc(g.phone || '9779767776')}" required></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label for="giEmail">Email (optional)</label><input id="giEmail" name="email" type="email" value="${esc(g.email || '')}" placeholder="e.g. contact@ironxgym.com"><span class="field-help">Shown on the public homepage only when filled.</span></div>
+          <div class="form-group"><label for="giWhatsapp">WhatsApp number (optional)</label><input id="giWhatsapp" name="whatsapp" value="${esc(g.whatsapp || '')}" placeholder="Defaults to the phone number above"><span class="field-help">Indian mobile number used for wa.me links.</span></div>
+        </div>
+        <div class="form-group"><label for="giAddress">Address</label><textarea id="giAddress" name="address">${esc(g.address || 'Shastri Nagar, Opposite 199 Store, Batala, Punjab.')}</textarea></div>
+        <div class="form-row">
+          <div class="form-group"><label for="giTimings">Timings (Mon-Sat)</label><input id="giTimings" name="timings" value="${esc(g.timings || 'Monday–Saturday, 5:30 AM–9:30 PM')}"></div>
+          <div class="form-group"><label for="giLadies">Ladies-only Timing</label><input id="giLadies" name="ladiesTiming" value="${esc(g.ladiesTiming || '12 PM–2 PM')}"></div>
+        </div>
+        <div class="form-group"><label for="giClosed">Sunday</label><input id="giClosed" name="closedDay" value="${esc(g.closedDay || 'Closed')}"></div>
+        <div class="form-group"><label for="plansJson">Plans for AI assistant (JSON array: name, days, price)</label><textarea name="plansJson" id="plansJson" class="mono" rows="6" spellcheck="false">${esc(JSON.stringify(plans, null, 2))}</textarea><span class="field-help">Used only as AI assistant context. The public homepage always reads the Membership Plans collection.</span></div>
+        <div class="form-group"><label for="offersJson">Offers (JSON array of {title, description, validUntil})</label><textarea name="offersJson" id="offersJson" class="mono" rows="4" spellcheck="false">${esc(JSON.stringify(offers, null, 2))}</textarea></div>
+        <div class="form-group"><label for="policiesJson">Policies (JSON array of {key, value})</label><textarea name="policiesJson" id="policiesJson" class="mono" rows="4" spellcheck="false">${esc(JSON.stringify(policies, null, 2))}</textarea></div>
+        <div class="form-group"><label for="faqsJson">FAQs (JSON array of {q, a})</label><textarea name="faqsJson" id="faqsJson" class="mono" rows="4" spellcheck="false">${esc(JSON.stringify(faqs, null, 2))}</textarea></div>
+        <button type="submit" class="btn btn-gold" id="giSave">Save Gym Info</button>
+        <p id="giMsg" class="status-line" role="status" hidden></p>
+      </form>
+    </div>`;
+
+  const form = $('#gymInfoForm');
+  const msgEl = $('#giMsg');
+  const setMsg = (text, isError) => {
+    if (!msgEl) return;
+    msgEl.textContent = text || '';
+    msgEl.hidden = !text;
+    msgEl.className = isError ? 'error' : 'status-line success-text';
+  };
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setMsg('', false);
+    const fd = new FormData(form);
+    const email = String(fd.get('email') || '').trim().toLowerCase();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      setMsg('Enter a valid email address or leave the field blank.', true);
+      return;
+    }
+    const data = {
+      clubName: String(fd.get('clubName') || '').trim(),
+      phone: String(fd.get('phone') || '').trim(),
+      email,
+      whatsapp: String(fd.get('whatsapp') || '').trim(),
+      address: String(fd.get('address') || '').trim(),
+      timings: String(fd.get('timings') || '').trim(),
+      ladiesTiming: String(fd.get('ladiesTiming') || '').trim(),
+      closedDay: String(fd.get('closedDay') || '').trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    if (!data.clubName || !data.phone) {
+      setMsg('Club name and phone are required.', true);
+      return;
+    }
+    try {
+      data.plans = JSON.parse(String(fd.get('plansJson') || '[]'));
+      data.offers = JSON.parse(String(fd.get('offersJson') || '[]'));
+      data.policies = JSON.parse(String(fd.get('policiesJson') || '[]'));
+      data.faqs = JSON.parse(String(fd.get('faqsJson') || '[]'));
+    } catch (err) {
+      setMsg('Invalid JSON: ' + (err && err.message ? err.message : 'check the brackets and quotes.'), true);
+      return;
+    }
+    if (!Array.isArray(data.plans) || data.plans.some((p) => !p || !p.name || !Number.isFinite(Number(p.price)))) {
+      setMsg('Plans must be a JSON array where each plan has a name and a numeric price.', true);
+      return;
+    }
+    ['offers', 'policies', 'faqs'].forEach((key) => { if (!Array.isArray(data[key])) data[key] = []; });
+
+    const saveBtn = $('#giSave');
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      await db.collection('gymInfo').doc('main').set(data, { merge: true });
+      setMsg('Saved! The AI assistant and public homepage will use the updated gym info (homepage changes can take a few minutes to appear).', false);
+    } catch (err) {
+      console.error('Gym info save failed:', err && err.code);
+      setMsg('Save failed: ' + friendlyError(err, 'Could not save gym info.'), true);
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+}
+
+/* --------------------------------------------------------------------------
+   Boot
+   -------------------------------------------------------------------------- */
+
+function startApp() {
+  firebase.initializeApp(firebaseConfig);
+  auth = firebase.auth();
+  db = firebase.firestore();
+  storage = firebase.storage();
+  bindShell();
+  bindAuth();
+}
+
+if (typeof firebase === 'undefined') {
+  const text = $('#authLoaderText');
+  if (text) text.textContent = 'The dashboard could not load because the Firebase SDK failed to load. Check your connection and reload the page.';
+  const spinner = $('.auth-loader__spinner');
+  if (spinner) spinner.hidden = true;
+} else {
+  startApp();
+}
+
