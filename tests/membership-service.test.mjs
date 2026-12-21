@@ -318,6 +318,19 @@ test('createMember enforces unique Member IDs for new and legacy members', async
   assert.deepEqual(db.dump(), afterCreate);
 });
 
+test('updateMemberId is owner-service idempotent and blocks legacy and indexed duplicates', async () => {
+  const { db, service } = setup({ seed: { plans: planSeed(), members: { legacy1: legacyMember() } } });
+  const created = await service.createMember(createInput({ memberId: 'M0201', idempotencyKey: 'create_id_change' }));
+  const changed = await service.updateMemberId({ memberDocId: created.memberDocId, memberId: 'M0202', idempotencyKey: 'id_change_1' });
+  assert.equal(changed.previousMemberId, 'M0201');
+  assert.equal(db.dump().members[created.memberDocId].memberId, 'M0202');
+  assert.equal(db.dump().memberIdIndex.M0201, undefined);
+  assert.equal(db.dump().memberIdIndex.M0202.memberDocId, created.memberDocId);
+  await expectError(service.updateMemberId({ memberDocId: created.memberDocId, memberId: 'M0001', idempotencyKey: 'id_change_2' }), 409, 'MEMBER_ID_EXISTS');
+  const replay = await service.updateMemberId({ memberDocId: created.memberDocId, memberId: 'M0202', idempotencyKey: 'id_change_1' });
+  assert.equal(replay.idempotentReplay, true);
+});
+
 test('createMember idempotent replay returns the stored result without duplicate documents', async () => {
   const { db, service } = setup();
   const input = createInput({ idempotencyKey: 'create_key_replay_1' });
@@ -430,7 +443,8 @@ test('renewMembership appends a new period, keeps history intact and accumulates
   assert.equal(period.amount, 2700);
   assert.equal(period.amountPaid, 2700); // omitted amountPaid defaults to full price
   assert.equal(period.paymentStatus, 'Paid');
-  assert.equal(period.membershipStatus, 'Active');
+  assert.equal(period.membershipStatus, 'Upcoming');
+  assert.equal(period.lifecycleStatus, 'Scheduled');
   assert.equal(period.renewedFromPeriodId, created.periodId);
   assert.deepEqual(period.paymentIds, [renewed.paymentId]);
 
@@ -449,14 +463,14 @@ test('renewMembership appends a new period, keeps history intact and accumulates
   assert.equal(payment.paymentType, 'Membership Renewal');
 
   const member = store.members[created.memberDocId];
-  assert.equal(member.planId, 'p90');
-  assert.equal(member.plan, 'Quarterly');
-  assert.equal(member.startDate, '2027-01-20');
-  assert.equal(member.expiryDate, '2027-04-19');
+  assert.equal(member.planId, 'p30');
+  assert.equal(member.plan, 'Monthly');
+  assert.equal(member.startDate, '2026-12-21');
+  assert.equal(member.expiryDate, '2027-01-19');
   assert.equal(member.totalFee, 3700); // 1000 + 2700 cumulative
   assert.equal(member.amountPaid, 3100); // 400 + 2700 cumulative
   assert.equal(member.pendingBalance, 600); // 3700 - 3100
-  assert.equal(member.currentPeriodId, renewed.periodId);
+  assert.equal(member.currentPeriodId, created.periodId);
   assert.equal(member.lastRenewalAt, '2026-12-21T10:00:00.000Z');
   assert.equal(member.membershipStatus, 'Active');
   assert.equal(deriveMemberStatus(member, '2026-12-21'), 'Active');
@@ -489,7 +503,7 @@ test('renewMembership supports partial and zero payments, with pending balances 
   assert.equal(store.members[created.memberDocId].totalFee, 2000);
   assert.equal(store.members[created.memberDocId].amountPaid, 700);
   assert.equal(store.members[created.memberDocId].pendingBalance, 1300);
-  assert.equal(store.members[created.memberDocId].expiryDate, '2027-02-18'); // Jan 20 + 29
+  assert.equal(store.members[created.memberDocId].expiryDate, '2027-01-19'); // Scheduled renewal does not replace current expiry.
 
   const secondRenewal = await service.renewMembership({
     memberDocId: created.memberDocId,
@@ -503,7 +517,8 @@ test('renewMembership supports partial and zero payments, with pending balances 
   assert.equal(secondRenewal.paymentId, null);
   assert.equal(secondRenewal.receiptNo, null);
   assert.equal(secondRenewal.payment, null);
-  assert.equal(secondRenewal.renewedFromPeriodId, firstRenewal.periodId);
+  assert.equal(store.membershipPeriods[secondRenewal.renewedFromPeriodId].startDate, '2027-01-20');
+  assert.equal(store.membershipPeriods[secondRenewal.periodId].lifecycleStatus, 'Scheduled');
   assert.equal(store.membershipPeriods[secondRenewal.periodId].amount, 1000);
   assert.equal(store.membershipPeriods[secondRenewal.periodId].amountPaid, 0);
   assert.equal(store.membershipPeriods[secondRenewal.periodId].paymentStatus, 'Pending');
@@ -757,7 +772,7 @@ test('recordPayment applies an atomic payment to member totals and current perio
   assert.equal(payment.notes, 'Cleared balance');
   assert.equal(payment.periodId, created.periodId);
   assert.equal(payment.planName, 'Monthly');
-  assert.equal(payment.paymentType, 'General Payment');
+  assert.equal(payment.paymentType, 'New Membership');
   assert.equal(payment.receiptNo, res.receiptNo);
 
   const period = store.membershipPeriods[created.periodId];
@@ -774,22 +789,13 @@ test('recordPayment applies an atomic payment to member totals and current perio
   assert.equal(member.expiryDate, '2027-01-19'); // payment never extends membership
   assert.equal(res.member.amountPaid, 1000);
 
-  // Additional payment beyond the period amount: pending stays 0, totals track cash received.
-  const extra = await service.recordPayment({
-    memberDocId: created.memberDocId,
-    amount: 250,
-    method: 'UPI',
-    date: '2026-12-23',
-    notes: '',
-    idempotencyKey: 'pay_key_0002',
-  });
-  assert.equal(extra.payment.notes, '');
-  const after = db.dump();
-  assert.equal(after.members[created.memberDocId].amountPaid, 1250);
-  assert.equal(after.members[created.memberDocId].pendingBalance, 0);
-  assert.equal(after.membershipPeriods[created.periodId].amountPaid, 1250);
-  assert.equal(after.membershipPeriods[created.periodId].paymentStatus, 'Paid');
-  assert.equal(after.membershipPeriods[created.periodId].paymentIds.length, 3);
+  // Overpayments are rejected instead of inflating received totals.
+  const beforeOverpayment = db.dump();
+  await expectError(service.recordPayment({
+    memberDocId: created.memberDocId, amount: 250, method: 'UPI', date: '2026-12-23',
+    notes: '', idempotencyKey: 'pay_key_0002',
+  }), 400, 'PAYMENT_EXCEEDS_BALANCE');
+  assert.deepEqual(db.dump(), beforeOverpayment);
 });
 
 test('recordPayment works for a legacy member without membership period history', async () => {

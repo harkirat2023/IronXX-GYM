@@ -589,6 +589,7 @@ test('all four owner-only function wrappers are wired to the membership service 
     amountPaid: 600,
     paymentMethod: 'Cash',
     paymentDate: '2027-01-20',
+    amountPaid: 600,
     idempotencyKey: 'e2e_renew_key_ok',
   };
   res = await renewMembership(ownerEvent({ body: renewPayload }));
@@ -597,7 +598,7 @@ test('all four owner-only function wrappers are wired to the membership service 
   assert.equal(data.idempotentReplay, false);
   assert.equal(data.period.startDate, '2027-01-20');
   assert.equal(data.period.expiryDate, '2027-02-18');
-  assert.equal(data.member.expiryDate, '2027-02-18');
+  assert.equal(data.member.expiryDate, '2027-01-19');
   assert.equal(data.member.totalFee, 2000);
   assert.equal(data.member.amountPaid, 1000);
   assert.equal(data.member.pendingBalance, 1000);
@@ -614,7 +615,8 @@ test('all four owner-only function wrappers are wired to the membership service 
   // 3) record-payment
   const paymentPayload = {
     memberDocId,
-    amount: 500,
+    amount: 400,
+    periodId: renewalPeriodId,
     method: 'Card',
     date: '2026-12-25',
     notes: 'Part payment',
@@ -624,12 +626,12 @@ test('all four owner-only function wrappers are wired to the membership service 
   assert.equal(res.statusCode, 200);
   data = parse(res);
   assert.equal(data.ok, true);
-  assert.equal(data.payment.amount, 500);
-  assert.equal(data.member.amountPaid, 1500);
-  assert.equal(data.member.pendingBalance, 500);
+  assert.equal(data.payment.amount, 400);
+  assert.equal(data.member.amountPaid, 1400);
+  assert.equal(data.member.pendingBalance, 600);
   assert.equal(data.payment.periodId, renewalPeriodId);
   assert.equal(data.period.memberDocId, memberDocId);
-  assert.equal(data.period.amountPaid, 1100);
+  assert.equal(data.period.amountPaid, 1000);
   assert.equal(data.period.paymentStatus, 'Paid');
   const paymentSnapshot = structuredClone(db.dump());
   res = await recordPayment(ownerEvent({ body: paymentPayload }));

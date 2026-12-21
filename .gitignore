@@ -23,3 +23,14 @@ npm-debug.log*
 Thumbs.db
 .idea/
 .vscode/
+
+.env
+.env.*
+!.env.example
+
+serviceAccountKey.json
+firebase-service-account.json
+*-firebase-adminsdk-*.json
+
+node_modules/
+.netlify/

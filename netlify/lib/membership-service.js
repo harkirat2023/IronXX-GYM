@@ -376,9 +376,12 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
     const paymentDocRef = db.collection('payments').doc();
 
     const existingPeriods = await db.collection('membershipPeriods').where('memberDocId', '==', memberDocId).get();
-    const latestExisting = snapshotDocs(existingPeriods)
+    const memberPeriods = snapshotDocs(existingPeriods)
       .map((d) => ({ id: d.id, ...(d.data() || {}) }))
-      .sort(comparePeriodsDesc)[0] || null;
+      .filter((period) => period.lifecycleStatus !== 'Cancelled')
+      .sort((a, b) => String(b.expiryDate || '').localeCompare(String(a.expiryDate || ''))
+        || comparePeriodsDesc(a, b));
+    const latestExisting = memberPeriods[0] || null;
 
     return db.runTransaction(async (tx) => {
       const opSnap = await tx.get(opRef);
@@ -396,13 +399,21 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
       const nowIso = new Date(ms).toISOString();
       const today = todayInIst(new Date(ms));
       const existingExpiry = isValidDateOnly(member.expiryDate) ? member.expiryDate : '';
-      const membershipIsActive = Boolean(existingExpiry) && existingExpiry >= today && !isExplicitlyInactive(member);
-      if (membershipIsActive && startDate <= existingExpiry) {
-        const minStartDate = addDaysIso(existingExpiry, 1);
-        const message = `This membership is valid through ${formatDisplayDate(existingExpiry)}. Choose a renewal start date on or after ${formatDisplayDate(minStartDate)}.`;
+      const activePeriod = memberPeriods.find((period) => isValidDateOnly(period.startDate)
+        && isValidDateOnly(period.expiryDate) && period.startDate <= today && period.expiryDate >= today);
+      const candidateExpiries = member.inactive === true ? [] : [
+        latestExisting?.expiryDate,
+        member.latestScheduledExpiry,
+        existingExpiry,
+      ].filter(isValidDateOnly);
+      const latestExpiry = candidateExpiries.sort().at(-1) || '';
+      const afterLatest = latestExpiry && latestExpiry >= today ? addDaysIso(latestExpiry, 1) : today;
+      const minStartDate = afterLatest && afterLatest > today ? afterLatest : today;
+      if (startDate < minStartDate) {
+        const message = `The next membership period can start on or after ${formatDisplayDate(minStartDate)}.`;
         throw fail(400, 'RENEWAL_START_BEFORE_EXPIRY', message, {
           fields: { startDate: `Choose ${formatDisplayDate(minStartDate)} or later.` },
-          details: { minStartDate, currentExpiryDate: existingExpiry },
+          details: { minStartDate, currentExpiryDate: activePeriod?.expiryDate || existingExpiry, latestScheduledExpiry: latestExisting?.expiryDate || null },
         });
       }
 
@@ -421,9 +432,10 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
 
       const paymentId = amountPaid > 0 ? paymentDocRef.id : null;
       const receiptNo = amountPaid > 0 ? makeReceiptNo(ms) : null;
-      const previousPeriodId = (typeof member.currentPeriodId === 'string' && member.currentPeriodId)
-        ? member.currentPeriodId
-        : (latestExisting ? latestExisting.id : null);
+      const previousPeriodId = (typeof member.latestScheduledPeriodId === 'string' && member.latestScheduledPeriodId)
+        || latestExisting?.id
+        || (typeof member.currentPeriodId === 'string' && member.currentPeriodId)
+        || null;
       const period = buildMembershipPeriod({
         memberDocId,
         memberId: typeof member.memberId === 'string' ? member.memberId : '',
@@ -437,6 +449,8 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         createdAt: nowIso,
         today,
       });
+      period.lifecycleStatus = startDate > today ? 'Scheduled' : 'Current';
+      if (startDate > today) period.membershipStatus = 'Upcoming';
       const payment = amountPaid > 0 ? {
         memberDocId,
         memberId: typeof member.memberId === 'string' ? member.memberId : '',
@@ -463,22 +477,27 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
       const newPending = roundMoney(Math.max(0, newTotal - newPaid));
       const updatedMember = {
         ...member,
-        planId: plan.id,
-        plan: plan.name,
-        startDate,
-        expiryDate,
         totalFee: newTotal,
         amountPaid: newPaid,
         pendingBalance: newPending,
-        currentPeriodId: periodRef.id,
-        // Renewal reactivates a previously inactive member record.
-        inactive: false,
-        active: true,
-        status: period.membershipStatus,
-        membershipStatus: period.membershipStatus,
+        latestScheduledExpiry: expiryDate,
+        latestScheduledPeriodId: periodRef.id,
         lastRenewalAt: nowIso,
         updatedAt: nowIso,
       };
+      if (startDate <= today) {
+        updatedMember.planId = plan.id;
+        updatedMember.plan = plan.name;
+        updatedMember.startDate = startDate;
+        updatedMember.expiryDate = expiryDate;
+        updatedMember.currentPeriodId = periodRef.id;
+        updatedMember.active = true;
+        updatedMember.status = period.membershipStatus;
+        updatedMember.membershipStatus = period.membershipStatus;
+        updatedMember.inactive = false;
+      } else if (activePeriod) {
+        updatedMember.currentPeriodId = activePeriod.id;
+      }
 
       tx.set(periodRef, period);
       if (payment) tx.set(paymentDocRef, payment);
@@ -501,7 +520,54 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
   }
 
   /* ------------------------------------------------------------------------
-     Manual payment: atomic payment + member totals + current period status
+     Edit the business member ID while preserving immutable document IDs
+     ------------------------------------------------------------------------ */
+  async function updateMemberId(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail(400, 'INVALID_INPUT', 'Invalid request body.');
+    const memberDocId = requireDocId(input.memberDocId, 'memberDocId', 'Member');
+    const memberId = typeof input.memberId === 'string' ? input.memberId.trim() : '';
+    if (!MEMBER_ID_RE.test(memberId)) throw fail(400, 'INVALID_MEMBER_ID', 'Member ID must be 1-32 letters, numbers, hyphens or underscores.');
+    const idempotencyKey = requireIdempotencyKey(input.idempotencyKey);
+    const memberRef = db.collection('members').doc(memberDocId);
+    const newIndexRef = db.collection('memberIdIndex').doc(memberId);
+    const opRef = operationRef(db, 'update-member-id', `${memberDocId}:${memberId}:${idempotencyKey}`);
+
+    // Older member records may predate memberIdIndex. Check those rows too;
+    // the index transaction below is still the race-safe uniqueness guard.
+    const legacyMatches = await db.collection('members').where('memberId', '==', memberId).get();
+    if (snapshotDocs(legacyMatches).some((doc) => doc.id !== memberDocId)) {
+      throw fail(409, 'MEMBER_ID_EXISTS', `Member ID ${memberId} is already in use.`);
+    }
+
+    return db.runTransaction(async (tx) => {
+      const opSnap = await tx.get(opRef);
+      if (opSnap?.exists) return { ...(opSnap.data().result || {}), idempotentReplay: true };
+      const memberSnap = await tx.get(memberRef);
+      if (!memberSnap?.exists) throw fail(404, 'MEMBER_NOT_FOUND', 'Member not found.');
+      const member = memberSnap.data() || {};
+      const oldMemberId = typeof member.memberId === 'string' ? member.memberId : '';
+      if (oldMemberId === memberId) return { ok: true, memberDocId, memberId, unchanged: true };
+      const indexSnap = await tx.get(newIndexRef);
+      if (indexSnap?.exists && indexSnap.data()?.memberDocId !== memberDocId) {
+        throw fail(409, 'MEMBER_ID_EXISTS', `Member ID ${memberId} is already in use.`);
+      }
+      const nowIso = new Date(currentMs()).toISOString();
+      const updatedMember = { ...member, memberId, updatedAt: nowIso };
+      tx.set(memberRef, updatedMember);
+      tx.set(newIndexRef, { memberDocId, memberId, createdAt: nowIso });
+      if (oldMemberId && MEMBER_ID_RE.test(oldMemberId)) {
+        const oldIndexRef = db.collection('memberIdIndex').doc(oldMemberId);
+        const oldIndexSnap = await tx.get(oldIndexRef);
+        if (oldIndexSnap?.exists && oldIndexSnap.data()?.memberDocId === memberDocId) tx.delete(oldIndexRef);
+      }
+      const result = { ok: true, memberDocId, previousMemberId: oldMemberId, memberId, member: updatedMember };
+      tx.set(opRef, { scope: 'update-member-id', result, createdAt: nowIso });
+      return { ...result, idempotentReplay: false };
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     Manual payment: atomic payment + member totals + period allocation
      ------------------------------------------------------------------------ */
   async function recordPayment(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -509,6 +575,7 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
     }
     const memberDocId = requireDocId(input.memberDocId, 'memberDocId', 'Member');
     const amount = parseMoney(input.amount, 'Payment amount', 'amount', { min: 0.01 });
+    const requestedPeriodId = input.periodId ? requireDocId(input.periodId, 'periodId', 'Membership period') : '';
     const paymentMethod = normalizePaymentMethod(input.method);
     const msForDefault = currentMs();
     const todayDefault = todayInIst(new Date(msForDefault));
@@ -532,14 +599,25 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
       const member = memberSnap.data() || {};
       let periodRef = null;
       let periodSnap = null;
-      if (typeof member.currentPeriodId === 'string' && DOC_ID_RE.test(member.currentPeriodId)) {
-        periodRef = db.collection('membershipPeriods').doc(member.currentPeriodId);
+      const allocationPeriodId = requestedPeriodId || (typeof member.currentPeriodId === 'string' ? member.currentPeriodId : '');
+      if (allocationPeriodId && DOC_ID_RE.test(allocationPeriodId)) {
+        periodRef = db.collection('membershipPeriods').doc(allocationPeriodId);
         periodSnap = await tx.get(periodRef);
       }
       const period = periodSnap && periodSnap.exists && (periodSnap.data() || {}).memberDocId === memberDocId
         ? periodSnap.data()
         : null;
+      if (requestedPeriodId && !period) throw fail(404, 'PERIOD_NOT_FOUND', 'The selected membership period was not found for this member.');
       const periodId = period ? periodRef.id : null;
+      const dueForAllocation = period
+        ? roundMoney(Math.max(0, (Number(period.amount) || 0) - (Number(period.amountPaid) || 0)))
+        : roundMoney(Math.max(0, (Number(member.totalFee) || 0) - (Number(member.amountPaid) || 0)));
+      if (amount > dueForAllocation) {
+        throw fail(400, 'PAYMENT_EXCEEDS_BALANCE', `Payment amount cannot exceed the outstanding balance of ${dueForAllocation.toFixed(2)} for the selected membership period.`, {
+          fields: { amount: 'Reduce the amount or choose another membership period.' },
+          details: { balance: dueForAllocation, periodId },
+        });
+      }
 
       const ms = currentMs();
       const nowIso = new Date(ms).toISOString();
@@ -556,7 +634,9 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         shiftNo,
         periodId,
         planName: period && period.planName ? period.planName : (member.plan || ''),
-        paymentType: 'General Payment',
+        paymentType: input.paymentType === 'Balance Payment' ? 'Balance Payment' : (period && period.renewedFromPeriodId ? 'Membership Renewal' : (period ? 'New Membership' : 'General Payment')),
+        startDate: period?.startDate || '',
+        expiryDate: period?.expiryDate || '',
         createdAt: nowIso,
       };
 
@@ -756,7 +836,7 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
     });
   }
 
-  return { createMember, renewMembership, recordPayment, convertLead, _internal: { db, currentMs } };
+  return { createMember, renewMembership, updateMemberId, recordPayment, convertLead, _internal: { db, currentMs } };
 }
 
 module.exports = {

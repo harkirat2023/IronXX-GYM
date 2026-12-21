@@ -500,13 +500,14 @@ async function renderCommunications() {
    -------------------------------------------------------------------------- */
 
 async function renderDashboard() {
-  const [membersSnap, leadsSnap, attSnap, paymentsSnap, expSnap, applicationsSnap] = await Promise.all([
+  const [membersSnap, leadsSnap, attSnap, paymentsSnap, expSnap, applicationsSnap, periodsSnap] = await Promise.all([
     db.collection('members').get(),
     db.collection('leads').get(),
     db.collection('attendance').where('date', '==', today()).get(),
     db.collection('payments').get(),
     db.collection('expenses').get(),
     db.collection('membershipApplications').where('status', '==', 'Pending').get(),
+    db.collection('membershipPeriods').get(),
   ]);
 
   const members = membersSnap.docs.map((d) => d.data());
@@ -518,7 +519,15 @@ async function renderDashboard() {
   const month = $('#dashMonth')?.value || currentMonth();
   const in7 = addDaysIso(todayStr, 7);
 
-  const memberDocs = membersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const allPeriods = periodsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((p) => p.lifecycleStatus !== 'Cancelled');
+  const memberDocs = membersSnap.docs.map((d) => {
+    const member = { id: d.id, ...d.data() };
+    const periods = allPeriods.filter((p) => p.memberDocId === d.id);
+    const activePeriod = periods.filter((p) => p.startDate <= todayStr && p.expiryDate >= todayStr).sort((a,b) => b.startDate.localeCompare(a.startDate))[0];
+    const nextPeriod = periods.filter((p) => p.startDate > todayStr).sort((a,b) => a.startDate.localeCompare(b.startDate))[0];
+    const latest = activePeriod || nextPeriod || periods.sort((a,b) => b.expiryDate.localeCompare(a.expiryDate))[0];
+    return latest ? { ...member, plan: latest.planName || member.plan, planId: latest.planId || member.planId, startDate: latest.startDate, expiryDate: latest.expiryDate, currentPeriodId: activePeriod?.id || member.currentPeriodId, membershipStatus: activePeriod ? deriveMemberStatus({ ...member, startDate: activePeriod.startDate, expiryDate: activePeriod.expiryDate }, todayStr) : nextPeriod ? 'Upcoming' : deriveMemberStatus({ ...member, expiryDate: latest.expiryDate }, todayStr) } : member;
+  });
   const liveMembers = memberDocs.filter((m) => m.inactive !== true && m.archivedAt == null);
   const leadsToFollow = leadsArr.filter((l) => l.status !== 'Joined' && l.status !== 'Not Interested' && l.followUpDate && l.followUpDate <= todayStr);
   const memberStatuses = liveMembers.map((m) => deriveMemberStatus(m, todayStr));
@@ -934,37 +943,57 @@ function leadForm(l = null) {
 async function renderMembers() {
   const initialFilter = sessionStorage.getItem('memberFilter') || '';
   sessionStorage.removeItem('memberFilter');
-  const snap = await db.collection('members').get();
+  const [snap, periodsSnap] = await Promise.all([
+    db.collection('members').get(),
+    db.collection('membershipPeriods').get(),
+  ]);
+  const allPeriods = periodsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   const arr = snap.docs
-    .map((d) => ({ id: d.id, ...d.data() }))
+    .map((d) => {
+      const member = { id: d.id, ...d.data() };
+      const periods = allPeriods.filter((period) => period.memberDocId === d.id && period.lifecycleStatus !== 'Cancelled');
+      const activePeriod = periods.filter((period) => period.startDate <= today() && period.expiryDate >= today())
+        .sort((a, b) => String(b.startDate).localeCompare(String(a.startDate)))[0] || null;
+      const upcomingPeriod = periods.filter((period) => period.startDate > today())
+        .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)))[0] || null;
+      const totalFee = periods.length ? periods.reduce((sum, period) => sum + (Number(period.amount) || 0), 0) : Number(member.totalFee) || 0;
+      const amountPaid = periods.length ? periods.reduce((sum, period) => sum + (Number(period.amountPaid) || 0), 0) : Number(member.amountPaid) || 0;
+      const pendingBalance = Math.max(0, totalFee - amountPaid);
+      const current = activePeriod || (periods.length ? null : member);
+      const membershipStatus = member.inactive === true ? 'Inactive' : activePeriod
+        ? deriveMemberStatus({ ...member, startDate: activePeriod.startDate, expiryDate: activePeriod.expiryDate })
+        : upcomingPeriod ? 'Upcoming' : deriveMemberStatus(member);
+      return {
+        ...member,
+        periods,
+        activePeriod,
+        upcomingPeriod,
+        currentPlanName: current?.planName || current?.plan || member.plan || '—',
+        currentExpiry: current?.expiryDate || member.expiryDate || '',
+        pendingBalance,
+        totalFee,
+        amountPaid,
+        paymentStatus: computePaymentStatus(totalFee, amountPaid),
+        membershipStatus,
+      };
+    })
     .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   const todayStr = today();
-
-  content().innerHTML = `
-    <div class="search-bar">
-      <input id="mSearch" placeholder="Search name, phone, Member ID, plan or status" aria-label="Search members">
-      <select id="mStatusFilter" aria-label="Filter members"><option value="">All memberships</option><option value="active">Active</option><option value="expiring">Expiring soon</option><option value="expired">Expired</option><option value="pending">Pending balance</option><option value="new">Joined this month</option></select>
-      <button class="btn btn-gold" id="addMemberBtn" type="button">+ Add Member</button>
-    </div>
-    <div class="card">
-      <table id="mTable">
-        <thead><tr><th>Member ID</th><th>Name</th><th>Phone</th><th>Plan</th><th>Status</th><th>Expiry</th><th>Pending</th><th>Actions</th></tr></thead>
-        <tbody>${arr.length ? arr.map((m) => {
-          const status = deriveMemberStatus(m, todayStr);
-          return `<tr data-member-status="${esc(status.toLowerCase().replace(/\s+/g,'-'))}" data-member-pending="${Number(m.pendingBalance)||0}" data-member-joining="${esc(String(m.joiningDate||'').slice(0,7))}">
-          <td>${esc(m.memberId)}</td><td><span class="member-name-cell"><span class="member-avatar" aria-hidden="true">${esc(memberInitials(m.name))}</span>${esc(m.name)}</span></td><td>${esc(m.phone)}</td><td>${esc(m.plan || '')}</td>
-          <td>${statusBadge(status)}</td>
-          <td>${esc(fmtDate(m.expiryDate))}</td><td>${esc(money(m.pendingBalance))}</td>
-          <td><div class="row-actions">
-            <button class="btn btn-sm" type="button" data-action="view" data-id="${esc(m.id)}">View</button>
-            <button class="btn btn-sm" type="button" data-action="renew" data-id="${esc(m.id)}">Renew</button>
-            <button class="btn btn-sm" type="button" data-action="edit" data-id="${esc(m.id)}">Edit</button>
-            <button class="btn btn-sm btn-danger" type="button" data-action="delete" data-id="${esc(m.id)}">Archive</button>
-          </div></td>
-        </tr>`;
-        }).join('') : '<tr><td colspan="8">No members yet. Add your first member to get started.</td></tr>'}</tbody>
-      </table>
-    </div>`;
+  const activeCount = arr.filter((member) => ['Active', 'Expiring Soon'].includes(member.membershipStatus)).length;
+  const expiringCount = arr.filter((member) => member.membershipStatus === 'Expiring Soon').length;
+  const expiredCount = arr.filter((member) => member.membershipStatus === 'Expired').length;
+  content().innerHTML = `<div class="members-page-head"><div><h3>Members</h3><p>Manage memberships, validity and renewals</p></div><button class="btn btn-gold btn-compact" id="addMemberBtn" type="button">＋ Add Member</button></div>
+    <div class="member-stats"><button type="button" data-member-filter=""><span>Total Members</span><strong>${arr.length}</strong></button><button type="button" data-member-filter="active"><span>Active</span><strong class="stat-good">${activeCount}</strong></button><button type="button" data-member-filter="expiring"><span>Expiring Soon</span><strong class="stat-warn">${expiringCount}</strong></button><button type="button" data-member-filter="expired"><span>Expired</span><strong class="stat-bad">${expiredCount}</strong></button></div>
+    <div class="member-table-toolbar"><input id="mSearch" type="search" placeholder="Search member name, ID or phone…" aria-label="Search members"><select id="mStatusFilter" aria-label="Filter membership status"><option value="">All membership statuses</option><option value="Active">Active</option><option value="Expiring Soon">Expiring Soon</option><option value="Expired">Expired</option><option value="Upcoming">Upcoming</option><option value="Inactive">Inactive</option></select><select id="mPaymentFilter" aria-label="Filter payment status"><option value="">All payment statuses</option><option value="Pending">Pending</option><option value="Partial">Partially Paid</option><option value="Paid">Fully Paid</option></select></div>
+    <div class="card table-scroll members-table-card"><table id="mTable"><thead><tr><th>Member ID</th><th>Name</th><th>Phone</th><th>Plan</th><th>Status</th><th>Expiry</th><th>Payment Status</th><th>Actions</th></tr></thead>
+    <tbody>${arr.length ? arr.map((m) => `<tr data-member-status="${esc(m.membershipStatus)}" data-payment-status="${esc(m.paymentStatus)}" data-member-joining="${esc(String(m.joiningDate || '').slice(0, 7))}">
+      <td><span class="inline-id" data-id-view><strong>${esc(m.memberId || '—')}</strong><button class="row-icon" type="button" data-edit-id="${esc(m.id)}" title="Edit member ID" aria-label="Edit member ID">✎</button></span><form class="inline-id-form" data-id-form="${esc(m.id)}" hidden><input aria-label="New member ID" value="${esc(m.memberId || '')}" maxlength="32"><button class="row-icon" type="submit" title="Save ID" aria-label="Save member ID">✓</button><button class="row-icon" type="button" data-cancel-id title="Cancel" aria-label="Cancel member ID edit">×</button></form></td>
+      <td><span class="member-name-cell"><span class="member-avatar" aria-hidden="true">${esc(memberInitials(m.name))}</span>${esc(m.name)}</span></td><td>${esc(m.phone || '—')}</td>
+      <td>${esc(m.currentPlanName)}${m.upcomingPeriod ? `<small class="table-subline">Next: ${esc(m.upcomingPeriod.planName)}</small>` : ''}</td>
+      <td>${statusBadge(m.membershipStatus)}</td><td>${esc(fmtDate(m.currentExpiry) || '—')}${m.upcomingPeriod ? `<small class="table-subline">Next expiry: ${esc(fmtDate(m.upcomingPeriod.expiryDate))}</small>` : ''}</td>
+      <td>${paymentStatusBadge(m.paymentStatus)}<small class="table-subline">Due: ${esc(money(m.pendingBalance))}</small></td>
+      <td><div class="member-row-actions"><button class="row-icon" type="button" data-action="view" data-id="${esc(m.id)}" title="View member" aria-label="View member">◉</button><button class="row-icon row-icon--gold" type="button" data-action="renew" data-id="${esc(m.id)}" title="Renew membership" aria-label="Renew membership">↻</button><button class="row-icon" type="button" data-action="edit" data-id="${esc(m.id)}" title="Edit member" aria-label="Edit member">✎</button><button class="row-icon" type="button" data-action="pay-member" data-id="${esc(m.id)}" title="Record payment" aria-label="Record payment">₹</button><button class="row-icon row-icon--danger" type="button" data-action="delete" data-id="${esc(m.id)}" title="Archive member" aria-label="Archive member">▣</button></div></td>
+    </tr>`).join('') : '<tr><td colspan="8">No members yet. Add your first member to get started.</td></tr>'}</tbody></table><div class="table-pagination" id="memberPagination"></div></div>`;
 
   const addBtn = $('#addMemberBtn');
   if (addBtn) {
@@ -977,24 +1006,42 @@ async function renderMembers() {
   }
   const search = $('#mSearch');
   const statusFilter = $('#mStatusFilter');
-  if (statusFilter && initialFilter) statusFilter.value = initialFilter;
+  const paymentFilter = $('#mPaymentFilter');
+  if (statusFilter && initialFilter) statusFilter.value = ({ active: 'Active', expiring: 'Expiring Soon', expired: 'Expired', upcoming: 'Upcoming', inactive: 'Inactive' })[initialFilter] || initialFilter;
+  let page = 1;
+  const pageSize = 10;
   const applyMemberFilters = () => {
-    const q = String(search?.value || '').toLowerCase(); const filter = statusFilter?.value || '';
-    $$('#mTable tbody tr').forEach((tr) => {
-      const status = tr.dataset.memberStatus; const matchStatus = !filter || (filter === 'active' && ['active','expiring-soon'].includes(status)) || (filter === 'expiring' && status === 'expiring-soon') || (filter === 'expired' && status === 'expired') || (filter === 'pending' && Number(tr.dataset.memberPending) > 0) || (filter === 'new' && tr.dataset.memberJoining === currentMonth());
-      tr.hidden = !tr.textContent.toLowerCase().includes(q) || !matchStatus;
-    });
+    const q = String(search?.value || '').toLowerCase(); const filter = statusFilter?.value || ''; const pay = paymentFilter?.value || '';
+    const rows = $$('#mTable tbody tr').filter((tr) => !tr.textContent.toLowerCase().includes(q) ? false : (!filter || tr.dataset.memberStatus === filter) && (!pay || tr.dataset.paymentStatus === pay));
+    const totalPages = Math.max(1, Math.ceil(rows.length / pageSize)); page = Math.min(page, totalPages);
+    $$('#mTable tbody tr').forEach((tr) => { tr.hidden = true; });
+    rows.forEach((tr, index) => { tr.hidden = index < (page - 1) * pageSize || index >= page * pageSize; });
+    $('#memberPagination').innerHTML = `<span>Showing ${rows.length ? (page - 1) * pageSize + 1 : 0}–${Math.min(page * pageSize, rows.length)} of ${rows.length} members</span><div><button class="btn btn-sm" data-page="prev" type="button" ${page <= 1 ? 'disabled' : ''}>Previous</button><span>${page} / ${totalPages}</span><button class="btn btn-sm" data-page="next" type="button" ${page >= totalPages ? 'disabled' : ''}>Next</button></div>`;
   };
-  if (search) {
-    search.addEventListener('input', applyMemberFilters);
-  }
-  statusFilter?.addEventListener('change', applyMemberFilters);
+  search?.addEventListener('input', () => { page = 1; applyMemberFilters(); });
+  statusFilter?.addEventListener('change', () => { page = 1; applyMemberFilters(); });
+  paymentFilter?.addEventListener('change', () => { page = 1; applyMemberFilters(); });
+  content().querySelectorAll('[data-member-filter]').forEach((button) => button.addEventListener('click', () => { statusFilter.value = button.dataset.memberFilter; page = 1; applyMemberFilters(); }));
+  $('#memberPagination').addEventListener('click', (event) => { if (event.target.closest('[data-page="prev"]')) page -= 1; if (event.target.closest('[data-page="next"]')) page += 1; applyMemberFilters(); });
   applyMemberFilters();
+
+  content().querySelectorAll('[data-edit-id]').forEach((button) => button.addEventListener('click', () => {
+    const row = button.closest('tr'); row.querySelector('[data-id-view]').hidden = true; row.querySelector('[data-id-form]').hidden = false; row.querySelector('input').focus();
+  }));
+  content().querySelectorAll('[data-id-form]').forEach((form) => {
+    form.querySelector('[data-cancel-id]').addEventListener('click', () => { form.hidden = true; form.closest('tr').querySelector('[data-id-view]').hidden = false; });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault(); const memberDocId = form.dataset.idForm; const memberId = form.querySelector('input').value.trim();
+      try { await authorizedPost('/api/update-member-id', { memberDocId, memberId, idempotencyKey: randomKey() }); toast('Member ID updated.'); await renderMembers(); }
+      catch (err) { toast(friendlyError(err, 'Could not update member ID.')); }
+    });
+  });
 
   bindActions(content(), async (action, id) => {
     if (action === 'view') await viewMember(id);
     else if (action === 'renew') await renewMember(id);
     else if (action === 'edit') await editMember(id);
+    else if (action === 'pay-member') await openPaymentForMember(id);
     else if (action === 'delete') await deleteMember(id);
   });
 }
@@ -1025,16 +1072,23 @@ async function viewMember(id) {
     .sort((a, b) => String(b.startDate || '').localeCompare(String(a.startDate || ''))
       || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
-  const status = deriveMemberStatus(m, todayStr);
-  const left = daysRemaining(m.expiryDate, todayStr);
+  const activePeriod = periods.filter((p) => p.startDate <= todayStr && p.expiryDate >= todayStr)
+    .sort((a, b) => String(b.startDate).localeCompare(String(a.startDate)))[0] || null;
+  const upcomingPeriod = periods.filter((p) => p.startDate > todayStr)
+    .sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)))[0] || null;
+  const currentPeriod = activePeriod || periods.find((p) => p.id === m.currentPeriodId) || periods[0] || null;
+  const shownExpiry = activePeriod?.expiryDate || (upcomingPeriod && !periods.some((p) => p.startDate <= todayStr && p.expiryDate >= todayStr) ? upcomingPeriod.expiryDate : m.expiryDate);
+  const status = m.inactive === true ? 'Inactive' : activePeriod ? deriveMemberStatus({ ...m, startDate: activePeriod.startDate, expiryDate: activePeriod.expiryDate }, todayStr) : upcomingPeriod ? 'Upcoming' : deriveMemberStatus({ ...m, expiryDate: shownExpiry }, todayStr);
+  const left = daysRemaining(shownExpiry, todayStr);
   const remainingText = left == null
     ? 'No expiry date recorded'
+    : upcomingPeriod && !activePeriod
+      ? `Starts ${fmtDate(upcomingPeriod.startDate)}`
     : left < 0
       ? `Expired ${Math.abs(left)} day${Math.abs(left) === 1 ? '' : 's'} ago`
       : left === 0
         ? 'Expires today (valid through today)'
         : `${left} day${left === 1 ? '' : 's'} remaining (valid through ${fmtDate(m.expiryDate)})`;
-  const currentPeriod = periods.find((p) => p.id === m.currentPeriodId) || periods[0] || null;
   const periodLabel = (periodId) => {
     const p = periodId ? periods.find((x) => x.id === periodId) : null;
     return p ? `${esc(p.planName || 'Plan')} (${esc(fmtDate(p.startDate))} – ${esc(fmtDate(p.expiryDate))})` : '—';
@@ -1056,6 +1110,13 @@ async function viewMember(id) {
         </tr>`;
       }).join('')
     : '<tr><td colspan="9">No membership periods recorded yet. This legacy member record keeps its original membership fields above; the next renewal will start the period history.</td></tr>';
+  const timelinePeriods = [...periods].sort((a, b) => String(a.startDate || '').localeCompare(String(b.startDate || '')));
+  const timelineTotalDays = timelinePeriods.reduce((sum, p) => sum + (Number(p.duration) || 0), 0);
+  const timelineTotalFees = timelinePeriods.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const timelineMarkup = timelinePeriods.length ? `<section class="membership-timeline"><h4>Membership validity timeline</h4><div class="timeline-dates"><span>${esc(fmtDate(timelinePeriods[0].startDate))}</span><span>${esc(fmtDate(timelinePeriods[timelinePeriods.length - 1].expiryDate))}</span></div><div class="timeline-track">${timelinePeriods.map((p) => {
+    const isFuture = p.startDate > todayStr; const isActive = p.startDate <= todayStr && p.expiryDate >= todayStr;
+    return `<div class="timeline-segment ${isFuture ? 'is-scheduled' : isActive ? 'is-current' : 'is-past'}" title="${esc(p.planName)} · ${esc(fmtDate(p.startDate))} to ${esc(fmtDate(p.expiryDate))}"><strong>${esc(p.duration || 0)} days</strong><span>${isFuture ? 'Scheduled' : isActive ? 'Current plan' : esc(p.planName || 'Past plan')}</span></div>`;
+  }).join('')}</div><div class="timeline-totals"><span>Total membership validity <strong>${timelineTotalDays} days</strong></span><span>Total membership fees <strong>${esc(money(timelineTotalFees))}</strong></span></div></section>` : '';
 
   const payRows = payDocs.length
     ? payDocs.map((p) => `<tr>
@@ -1082,6 +1143,7 @@ async function viewMember(id) {
       <div><span>Days Remaining</span><strong>${esc(remainingText)}</strong></div>
       <div><span>Total Fee / Paid / Pending</span><strong>${esc(money(m.totalFee))} / ${esc(money(m.amountPaid))} / ${esc(money(m.pendingBalance))}</strong></div>
     </div>
+    ${timelineMarkup}
     <p>Notes: ${m.notes ? escLines(m.notes) : '—'}</p>
     <div class="row-actions" style="margin:12px 0">
       <button class="btn btn-gold btn-sm" type="button" id="memberRenewBtn" style="width:auto">Renew Membership</button>
@@ -1108,9 +1170,10 @@ async function viewMember(id) {
 }
 
 async function renewMember(memberDocId) {
-  const [d, plansSnap] = await Promise.all([
+  const [d, plansSnap, periodsSnap] = await Promise.all([
     db.collection('members').doc(memberDocId).get(),
     db.collection('plans').get(),
+    db.collection('membershipPeriods').where('memberDocId', '==', memberDocId).get(),
   ]);
   if (!d.exists) { toast('Member not found.'); return; }
   const m = { id: d.id, ...d.data() };
@@ -1132,11 +1195,14 @@ async function renewMember(memberDocId) {
   }
 
   const todayStr = today();
+  const existingPeriods = periodsSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() })).filter((p) => p.lifecycleStatus !== 'Cancelled');
+  const latestPeriod = existingPeriods.sort((a, b) => String(b.expiryDate || '').localeCompare(String(a.expiryDate || '')))[0] || null;
+  const baseExpiry = latestPeriod?.expiryDate || m.expiryDate || '';
   const currentStatus = deriveMemberStatus(m, todayStr);
-  const expiryValid = typeof m.expiryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(m.expiryDate);
-  const isCurrentActive = expiryValid && m.expiryDate >= todayStr && currentStatus !== 'Inactive';
-  const minStart = isCurrentActive ? addDaysIso(m.expiryDate, 1) : '';
-  const defaultStart = suggestRenewalStartDate(m.expiryDate, todayStr);
+  const expiryValid = typeof baseExpiry === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(baseExpiry);
+  const isCurrentActive = expiryValid && baseExpiry >= todayStr && currentStatus !== 'Inactive';
+  const minStart = isCurrentActive ? addDaysIso(baseExpiry, 1) : '';
+  const defaultStart = suggestRenewalStartDate(baseExpiry, todayStr);
   const defaultPlan = plans.find((p) => p.id === m.planId) || plans.find((p) => p.name === m.plan) || plans[0];
   const planOptions = plans.map((p) => {
     const text = `${p.name || 'Unnamed plan'} — ${Number(p.days) || 0} days — ${money(p.price)}`;
@@ -1149,7 +1215,7 @@ async function renewMember(memberDocId) {
     <div class="member-summary">
       <div><span>Current Status</span><strong>${statusBadge(currentStatus)}</strong></div>
       <div><span>Current Plan</span><strong>${esc(m.plan || '—')}</strong></div>
-      <div><span>Current Expiry</span><strong>${esc(fmtDate(m.expiryDate) || '—')}</strong></div>
+      <div><span>Current / Latest Scheduled Expiry</span><strong>${esc(fmtDate(baseExpiry) || '—')}</strong></div>
       <div><span>Pending Balance</span><strong>${esc(money(m.pendingBalance))}</strong></div>
     </div>
     <form id="renewForm" novalidate>
@@ -1163,7 +1229,7 @@ async function renewMember(memberDocId) {
           <label for="rnStart">Renewal Start Date</label>
           <input id="rnStart" name="startDate" type="date" value="${esc(defaultStart)}"${minStart ? ` min="${esc(minStart)}"` : ''} required>
           <span class="field-help">${isCurrentActive
-            ? `Current membership is valid through ${esc(fmtDate(m.expiryDate))}. The new period can start on or after ${esc(fmtDate(minStart))} (default is the next day).`
+            ? `The latest membership period is valid through ${esc(fmtDate(baseExpiry))}. The new period can start on or after ${esc(fmtDate(minStart))} (default is the next day).`
             : 'No active membership blocks this renewal. Choose the date the new period begins; today is the default.'}</span>
         </div>
         <div class="form-group">
@@ -1259,8 +1325,8 @@ async function renewMember(memberDocId) {
     if (startDate < '1990-01-01' || startDate > '2100-12-31') {
       setMsg('Renewal start date is outside the supported range.', true); startInput.focus(); return;
     }
-    if (isCurrentActive && startDate <= m.expiryDate) {
-      setMsg(`This membership is valid through ${fmtDate(m.expiryDate)}. Choose a renewal start date on or after ${fmtDate(minStart)}.`, true);
+    if (expiryValid && startDate <= baseExpiry) {
+      setMsg(`The latest membership period is valid through ${fmtDate(baseExpiry)}. Choose a renewal start date after it.`, true);
       startInput.focus();
       return;
     }
@@ -1357,7 +1423,7 @@ async function memberForm(m = null) {
     <h3>${m ? 'Edit' : 'Add'} Member</h3>
     <form id="memberForm" novalidate>
       <div class="form-row">
-        <div class="form-group"><label for="mfMemberId">Member ID</label><input id="mfMemberId" name="memberId" value="${esc(defaultId)}" maxlength="32" required></div>
+        <div class="form-group"><label for="mfMemberId">Member ID</label><input id="mfMemberId" name="memberId" value="${esc(defaultId)}" maxlength="32"${m ? ' disabled' : ''} required>${m ? '<span class="field-help">Use the pencil beside this member ID in the Members list to change it.</span>' : ''}</div>
         <div class="form-group"><label for="mfName">Full Name</label><input id="mfName" name="name" value="${esc(m?.name || '')}" maxlength="80" required></div>
       </div>
       <div class="form-row">
@@ -1376,16 +1442,16 @@ async function memberForm(m = null) {
       <div class="form-group"><label for="mfAddress">Address</label><textarea id="mfAddress" name="address">${esc(m?.address || '')}</textarea></div>
       <div class="form-group">
         <label for="planSelect">Membership Plan</label>
-        <select name="planId" id="planSelect">${planOpts}</select>
-        ${!m ? '<span class="field-help">The plan duration sets the expiry date automatically. Plans are managed in Membership Plans.</span>' : ''}
+        <select name="planId" id="planSelect"${m ? ' disabled' : ''}>${planOpts}</select>
+        ${!m ? '<span class="field-help">The plan duration sets the expiry date automatically. Plans are managed in Membership Plans.</span>' : '<span class="field-help">Use Renew Membership to schedule a plan change. This preserves the current membership until its expiry.</span>'}
       </div>
       <div class="form-row">
-        <div class="form-group"><label for="startDate">Start Date</label><input type="date" name="startDate" id="startDate" value="${esc(m?.startDate || today())}" required></div>
-        <div class="form-group"><label for="expiryDate">Expiry Date (inclusive)</label><input type="date" name="expiryDate" id="expiryDate" value="${esc(m?.expiryDate || '')}"${m ? '' : ' readonly tabindex="-1" aria-readonly="true"'} required></div>
+        <div class="form-group"><label for="startDate">Start Date</label><input type="date" name="startDate" id="startDate" value="${esc(m?.startDate || today())}"${m ? ' disabled' : ''} required></div>
+        <div class="form-group"><label for="expiryDate">Expiry Date (inclusive)</label><input type="date" name="expiryDate" id="expiryDate" value="${esc(m?.expiryDate || '')}"${m ? ' disabled' : ' readonly tabindex="-1" aria-readonly="true"'} required></div>
       </div>
       <div class="form-row">
-        <div class="form-group"><label for="totalFee">Total Fee (₹)</label><input type="number" name="totalFee" id="totalFee" min="0" step="0.01" value="${esc(m?.totalFee ?? 0)}" required></div>
-        <div class="form-group"><label for="amountPaid">Amount Paid (₹)</label><input type="number" name="amountPaid" id="amountPaid" min="0" step="0.01" value="${esc(m?.amountPaid ?? 0)}"></div>
+        <div class="form-group"><label for="totalFee">Total Fee (₹)</label><input type="number" name="totalFee" id="totalFee" min="0" step="0.01" value="${esc(m?.totalFee ?? 0)}"${m ? ' disabled' : ''} required></div>
+        <div class="form-group"><label for="amountPaid">Amount Paid (₹)</label><input type="number" name="amountPaid" id="amountPaid" min="0" step="0.01" value="${esc(m?.amountPaid ?? 0)}"${m ? ' disabled' : ''}></div>
       </div>
       <div class="form-group"><label for="pendingBalance">Pending Balance (₹)</label><input type="number" name="pendingBalance" id="pendingBalance" value="${esc(m?.pendingBalance ?? 0)}" readonly></div>
       ${!m ? `<div class="form-row">
@@ -1463,6 +1529,7 @@ async function memberForm(m = null) {
     try {
       const fd = new FormData(form);
       const data = Object.fromEntries(fd.entries());
+      if (m) ['planId', 'startDate', 'expiryDate', 'totalFee', 'amountPaid', 'pendingBalance', 'memberId'].forEach((key) => { delete data[key]; });
       data.whatsappConsent = fd.has('whatsappConsent');
       delete data.paymentMethod;
       delete data.paymentDate;
@@ -1558,7 +1625,7 @@ async function renderPlans() {
       <button class="btn btn-gold" id="addPlanBtn" type="button" style="width:auto">+ Add Plan</button>
     </div>
     ${arr.length ? `<div class="card"><table>
-      <thead><tr><th>Name</th><th>Duration (days)</th><th>Price</th><th>Website label</th><th>Order</th><th>Website</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Name</th><th>Duration (days)</th><th>Price</th><th>Website label</th><th>Order</th><th>Website</th><th>Promotion</th><th>Actions</th></tr></thead>
       <tbody>${arr.map((p) => `<tr>
         <td>${esc(p.name)}${p.popular === true ? ' <span class="badge badge--gold">Popular</span>' : ''}</td>
         <td>${esc(p.days)}</td>
@@ -1566,6 +1633,7 @@ async function renderPlans() {
         <td>${esc(p.durationLabel || '—')}</td>
         <td>${esc(Number.isFinite(Number(p.order)) ? Number(p.order) : '—')}</td>
         <td>${p.active === false ? '<span class="badge badge--off">Hidden</span>' : '<span class="badge badge--on">Visible</span>'}</td>
+        <td>${p.promotionEnabled === true ? '<span class="badge badge--gold">Bonus offer</span>' : '—'}</td>
         <td><div class="row-actions">
           <button class="btn btn-sm" type="button" data-action="edit" data-id="${esc(p.id)}">Edit</button>
           <button class="btn btn-sm btn-danger" type="button" data-action="delete" data-id="${esc(p.id)}">Del</button>
@@ -1988,32 +2056,72 @@ async function renderWebsite() {
    -------------------------------------------------------------------------- */
 
 async function renderPayments() {
-  const [paySnap, membersSnap] = await Promise.all([
+  const [paySnap, membersSnap, periodsSnap] = await Promise.all([
     db.collection('payments').get(),
     db.collection('members').get(),
+    db.collection('membershipPeriods').get(),
   ]);
-  const arr = paySnap.docs
+  const payments = paySnap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))
       || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-
+  const periodMap = new Map(periodsSnap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+  const members = membersSnap.docs.map((d) => {
+    const member = { id: d.id, ...d.data() };
+    const periods = [...periodMap.values()].filter((p) => p.memberDocId === d.id && p.lifecycleStatus !== 'Cancelled');
+    const total = periods.length ? periods.reduce((n, p) => n + (Number(p.amount) || 0), 0) : Number(member.totalFee) || 0;
+    const paid = periods.length ? periods.reduce((n, p) => n + (Number(p.amountPaid) || 0), 0) : Number(member.amountPaid) || 0;
+    const status = computePaymentStatus(total, paid);
+    return { ...member, periods, total, paid, pending: Math.max(0, total - paid), paymentStatus: status };
+  });
   const mOpts = membersSnap.docs.map((d) => {
     const m = d.data();
     return `<option value="${esc(d.id)}" data-mid="${esc(m.memberId || '')}">${esc(m.name || 'Unnamed')} (${esc(m.memberId || '')})</option>`;
   }).join('');
-
-  content().innerHTML = `
-    <button class="btn btn-gold" id="addPayBtn" type="button" style="margin-bottom:12px;max-width:240px">+ Record Payment</button>
-    <div class="card"><table>
-      <thead><tr><th>Date</th><th>Receipt</th><th>Member</th><th>Amount</th><th>Method</th><th>Applied To</th><th>Notes</th></tr></thead>
-      <tbody>${arr.length ? arr.map((p) => `<tr><td>${esc(fmtDate(p.date))}</td><td>${esc(p.receiptNo)}</td><td>${esc(p.memberName)}</td><td>${esc(money(p.amount))}</td><td>${esc(p.method)}</td><td>${esc(p.paymentType || 'Payment')}${p.planName ? ` · ${esc(p.planName)}` : ''}${p.expiryDate ? ` · valid to ${esc(fmtDate(p.expiryDate))}` : ''}</td><td>${esc(p.notes || '')}</td></tr>`).join('') : '<tr><td colspan="7">No payments recorded yet.</td></tr>'}</tbody>
-    </table></div>`;
-
+  const periodForPayment = (p) => periodMap.get(p.periodId) || null;
+  const receiptObject = (p) => {
+    const member = members.find((m) => m.id === p.memberDocId) || {};
+    return { ...p, member, period: periodForPayment(p) };
+  };
+  const totalFees = members.reduce((n, m) => n + m.total, 0);
+  const totalReceived = members.reduce((n, m) => n + m.paid, 0);
+  const pending = Math.max(0, totalFees - totalReceived);
+  const dueMembers = members.filter((m) => m.pending > 0).length;
+  content().innerHTML = `<div class="payments-page-head"><div><h3>Payments</h3><p>Track member payments and renewals</p></div><button class="btn btn-gold btn-compact" id="addPayBtn" type="button">＋ Record Payment</button></div>
+    <div class="payment-stats"><div><span>Total Fees</span><strong>${esc(money(totalFees))}</strong></div><div><span>Total Received</span><strong class="stat-good">${esc(money(totalReceived))}</strong></div><div><span>Pending Balance</span><strong class="stat-bad">${esc(money(pending))}</strong></div><div><span>Pending Members</span><strong class="stat-warn">${dueMembers}</strong></div></div>
+    <div class="payment-tabs"><button type="button" class="active" data-payment-tab="members">Member Payments</button><button type="button" data-payment-tab="history">Transaction History</button></div>
+    <section id="memberPaymentsPanel"><div class="member-table-toolbar"><input type="search" id="paymentSearch" placeholder="Search member, ID or phone…" aria-label="Search member payments"><select id="paymentStatusFilter"><option value="">All payment statuses</option><option value="Pending">Pending</option><option value="Partial">Partially Paid</option><option value="Paid">Fully Paid</option></select><select id="paymentMethodFilter"><option value="">All methods</option>${['Cash','UPI','Card','Bank Transfer'].map((x) => `<option>${x}</option>`).join('')}</select></div>
+      <div class="card table-scroll"><table id="memberPaymentsTable"><thead><tr><th>Member ID</th><th>Name</th><th>Receipt</th><th>Plan Fee</th><th>Payment Status</th><th>Method</th><th>Payment Date</th><th>Current Plan</th><th>Renewed Plan</th><th>Actions</th></tr></thead><tbody>${members.length ? members.map((m) => {
+        const memberPays = payments.filter((p) => p.memberDocId === m.id || p.memberId === m.id || p.memberId === m.memberId);
+        const latest = memberPays[0]; const current = m.periods.find((p) => p.id === m.currentPeriodId) || m.periods.filter((p) => p.startDate <= today() && p.expiryDate >= today()).sort((a,b) => b.startDate.localeCompare(a.startDate))[0];
+        const renewal = m.periods.filter((p) => p.startDate > today()).sort((a,b) => a.startDate.localeCompare(b.startDate))[0];
+        return `<tr data-payment-status="${esc(m.paymentStatus)}" data-payment-method="${esc(latest?.method || '')}"><td>${esc(m.memberId || '—')}</td><td>${esc(m.name || 'Unnamed')}</td><td><button class="row-icon" type="button" data-receipt-for="${esc(latest?.id || '')}" ${latest ? '' : 'disabled'} aria-label="Open latest receipt">▤</button></td><td>${esc(money(m.total))}</td><td>${paymentStatusBadge(m.paymentStatus)}<small class="table-subline">Due: ${esc(money(m.pending))}</small></td><td>${esc(latest?.method || '—')}</td><td>${esc(latest ? fmtDate(latest.date) : '—')}</td><td>${esc(current?.planName || m.plan || '—')}</td><td>${renewal ? `<span class="stat-good">Yes</span><small class="table-subline">${esc(renewal.planName)} · ${esc(fmtDate(renewal.startDate))}</small>` : '—'}</td><td><button class="btn btn-sm btn-gold" type="button" data-pay-member="${esc(m.id)}">Record payment</button><button class="row-icon row-icon--gold" type="button" data-renew-member="${esc(m.id)}" title="Renew membership" aria-label="Renew membership">↻</button></td></tr>`;
+      }).join('') : '<tr><td colspan="10">No members found.</td></tr>'}</tbody></table></div></section>
+    <section id="paymentHistoryPanel" hidden><div class="card table-scroll"><table id="transactionHistoryTable"><thead><tr><th>Date</th><th>Receipt</th><th>Member</th><th>Amount</th><th>Method</th><th>Applied To</th><th>Notes</th><th>Receipt</th></tr></thead><tbody>${payments.length ? payments.map((p) => `<tr><td>${esc(fmtDate(p.date))}</td><td>${esc(p.receiptNo || '—')}</td><td>${esc(p.memberName || '')}</td><td>${esc(money(p.amount))}</td><td>${esc(p.method || '')}</td><td>${esc(p.paymentType || 'Payment')}${p.planName ? ` · ${esc(p.planName)}` : ''}${p.expiryDate ? ` · valid to ${esc(fmtDate(p.expiryDate))}` : ''}</td><td>${esc(p.notes || '')}</td><td><button class="row-icon row-icon--gold" type="button" data-receipt-for="${esc(p.id)}" aria-label="Open receipt">▤</button></td></tr>`).join('') : '<tr><td colspan="8">No payments recorded yet. Pending members remain visible in Member Payments.</td></tr>'}</tbody></table></div></section>`;
   const addBtn = $('#addPayBtn');
   if (addBtn) addBtn.addEventListener('click', () => paymentForm(mOpts));
+  content().querySelectorAll('[data-payment-tab]').forEach((button) => button.addEventListener('click', () => {
+    const history = button.dataset.paymentTab === 'history'; $('#memberPaymentsPanel').hidden = history; $('#paymentHistoryPanel').hidden = !history;
+    content().querySelectorAll('[data-payment-tab]').forEach((b) => b.classList.toggle('active', b === button));
+  }));
+  const filterPayments = () => { const q = ($('#paymentSearch')?.value || '').toLowerCase(); const status = $('#paymentStatusFilter')?.value || ''; const method = $('#paymentMethodFilter')?.value || ''; $$('#memberPaymentsTable tbody tr').forEach((row) => { row.hidden = !row.textContent.toLowerCase().includes(q) || (status && row.dataset.paymentStatus !== status) || (method && row.dataset.paymentMethod !== method); }); };
+  $('#paymentSearch').addEventListener('input', filterPayments); $('#paymentStatusFilter').addEventListener('change', filterPayments); $('#paymentMethodFilter').addEventListener('change', filterPayments);
+  content().querySelectorAll('[data-pay-member]').forEach((button) => button.addEventListener('click', () => openPaymentForMember(button.dataset.payMember)));
+  content().querySelectorAll('[data-renew-member]').forEach((button) => button.addEventListener('click', () => renewMember(button.dataset.renewMember)));
+  content().querySelectorAll('[data-receipt-for]').forEach((button) => button.addEventListener('click', () => { const p = payments.find((x) => x.id === button.dataset.receiptFor); if (p) printReceipt(receiptObject(p)); }));
 }
 
-function paymentForm(mOpts) {
+async function openPaymentForMember(memberDocId) {
+  const [memberSnap, periodsSnap] = await Promise.all([db.collection('members').doc(memberDocId).get(), db.collection('membershipPeriods').where('memberDocId', '==', memberDocId).get()]);
+  if (!memberSnap.exists) { toast('Member not found.'); return; }
+  const member = { id: memberSnap.id, ...memberSnap.data() };
+  const periods = periodsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((p) => p.lifecycleStatus !== 'Cancelled' && (Number(p.amount) || 0) > (Number(p.amountPaid) || 0));
+  const period = periods.find((p) => p.id === member.currentPeriodId) || periods.sort((a,b) => a.startDate.localeCompare(b.startDate))[0] || null;
+  const options = periods.map((p) => `<option value="${esc(p.id)}" data-balance="${esc(Math.max(0, Number(p.amount) - Number(p.amountPaid || 0)))}"${p.id === period?.id ? ' selected' : ''}>${esc(p.planName || 'Membership')} · ${esc(fmtDate(p.startDate))} — Due ${esc(money(Math.max(0, Number(p.amount) - Number(p.amountPaid || 0))))}</option>`).join('');
+  paymentForm(`<option value="${esc(memberDocId)}" selected>${esc(member.name)} (${esc(member.memberId || '')})</option>`, { periodOptions: options, periodId: period?.id || '', amount: period ? Math.max(0, Number(period.amount) - Number(period.amountPaid || 0)) : Number(member.pendingBalance) || 0 });
+}
+
+function paymentForm(mOpts, allocation = {}) {
   if (!mOpts) {
     showModal('<h3>No members yet</h3><p>Add a member before recording a payment. Then re-open Payments.</p>');
     return;
@@ -2023,14 +2131,15 @@ function paymentForm(mOpts) {
     <h3>Record Payment</h3>
     <form id="payForm" novalidate>
       <div class="form-group"><label for="payMember">Member</label><select name="memberDocId" id="payMember">${mOpts}</select></div>
+      <div class="form-group"><label for="payPeriod">Apply payment to membership period</label><select name="periodId" id="payPeriod"><option value="">Legacy member balance</option>${allocation.periodOptions || ''}</select></div>
       <div class="form-row">
-        <div class="form-group"><label for="payAmount">Amount (₹)</label><input id="payAmount" type="number" name="amount" min="0.01" step="0.01" required></div>
+        <div class="form-group"><label for="payAmount">Amount (₹)</label><input id="payAmount" type="number" name="amount" min="0.01" step="0.01" value="${esc(allocation.amount || '')}" required></div>
         <div class="form-group"><label for="payMethod">Method</label><select id="payMethod" name="method"><option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option></select></div>
       </div>
       <div class="form-group"><label for="payDate">Date</label><input id="payDate" type="date" name="date" value="${esc(today())}" required></div>
       <div class="form-group"><label for="payShift">Shift / Reference Number (optional)</label><input id="payShift" name="shiftNo" maxlength="40" placeholder="e.g. SHIFT-02"></div>
       <div class="form-group"><label for="payNotes">Notes</label><textarea id="payNotes" name="notes" maxlength="300"></textarea></div>
-      <p class="field-help">Payments are applied to the member's current membership period when one exists. The payment, member totals and period payment status are saved together.</p>
+      <p class="field-help">Select the membership period to allocate this payment. The server checks the remaining balance and saves the payment, member totals and period status together.</p>
       <p id="payMsg" class="status-line" role="status" hidden></p>
       <div class="modal-actions">
         <button type="submit" class="btn btn-gold">Save &amp; Print Receipt</button>
@@ -2048,6 +2157,33 @@ function paymentForm(mOpts) {
   };
   const cancel = $('#payCancel');
   if (cancel) cancel.addEventListener('click', closeModal);
+  const memberSelect = $('#payMember');
+  const periodSelect = $('#payPeriod');
+  const amountInput = $('#payAmount');
+  async function loadPaymentPeriods() {
+    const memberDocId = String(memberSelect?.value || '');
+    if (!memberDocId || !periodSelect) return;
+    try {
+      const [memberSnap, periodsSnap] = await Promise.all([
+        db.collection('members').doc(memberDocId).get(),
+        db.collection('membershipPeriods').where('memberDocId', '==', memberDocId).get(),
+      ]);
+      const member = memberSnap.exists ? memberSnap.data() : {};
+      const periods = periodsSnap.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .filter((p) => p.lifecycleStatus !== 'Cancelled' && Number(p.amount) > Number(p.amountPaid || 0))
+        .sort((a, b) => String(a.startDate || '').localeCompare(String(b.startDate || '')));
+      periodSelect.innerHTML = `<option value="">Legacy balance · ${esc(money(member.pendingBalance || 0))}</option>${periods.map((p) => `<option value="${esc(p.id)}" data-balance="${esc(Number(p.amount) - Number(p.amountPaid || 0))}">${esc(p.planName || 'Membership')} · ${esc(fmtDate(p.startDate))} — Due ${esc(money(Number(p.amount) - Number(p.amountPaid || 0)))}</option>`).join('')}`;
+      const current = periods.find((p) => p.id === member.currentPeriodId) || periods[0];
+      if (current) { periodSelect.value = current.id; if (amountInput) amountInput.value = String(Number(current.amount) - Number(current.amountPaid || 0)); }
+      else if (amountInput) amountInput.value = String(Number(member.pendingBalance) || '');
+    } catch (err) { console.error('Could not load payment periods:', err && err.code); }
+  }
+  memberSelect?.addEventListener('change', loadPaymentPeriods);
+  periodSelect?.addEventListener('change', () => {
+    const option = periodSelect.options[periodSelect.selectedIndex];
+    if (option?.dataset.balance && amountInput) amountInput.value = option.dataset.balance;
+  });
+  if (!allocation.periodOptions) loadPaymentPeriods();
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2057,6 +2193,7 @@ function paymentForm(mOpts) {
     try {
       const fd = new FormData(form);
       const memberDocId = String(fd.get('memberDocId') || '');
+      const periodId = String(fd.get('periodId') || '');
       const amount = Number(fd.get('amount'));
       const date = String(fd.get('date') || today());
       if (!memberDocId) { setMsg('Select a member.', true); return; }
@@ -2064,6 +2201,7 @@ function paymentForm(mOpts) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { setMsg('Enter a valid payment date.', true); return; }
       const res = await authorizedPost('/api/record-payment', {
         memberDocId,
+        periodId,
         amount,
         method: String(fd.get('method') || 'Cash'),
         date,

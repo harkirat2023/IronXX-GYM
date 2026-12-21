@@ -1148,6 +1148,11 @@ function init() {
   if (applicationForm) {
     const message = $('#applicationMessage');
     const paymentPreference = applicationForm.elements.paymentPreference;
+    const joiningDate = applicationForm.elements.joiningDate;
+    if (joiningDate && !joiningDate.value) {
+      const localToday = new Date();
+      joiningDate.value = `${localToday.getFullYear()}-${String(localToday.getMonth() + 1).padStart(2, '0')}-${String(localToday.getDate()).padStart(2, '0')}`;
+    }
     paymentPreference.addEventListener('change', () => { $('#applicationUpi').hidden = paymentPreference.value !== 'UPI'; });
     applicationForm.addEventListener('reset', (event) => {
       if (!window.confirm('Clear the membership application?')) event.preventDefault();

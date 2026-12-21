@@ -81,8 +81,8 @@ test('membership creation, renewal history and detail views use the Phase 2 sche
 
   // Renewal uses the API and respects the minimum start date.
   assert.match(app, /authorizedPost\('\/api\/renew-membership', \{/);
-  assert.match(app, /const minStart = isCurrentActive \? addDaysIso\(m\.expiryDate, 1\) : ''/);
-  assert.match(app, /startDate <= m\.expiryDate/);
+  assert.match(app, /const minStart = isCurrentActive \? addDaysIso\(baseExpiry, 1\) : ''/);
+  assert.match(app, /startDate <= baseExpiry/);
   assert.match(app, /min="\$\{esc\(minStart\)\}"/);
   assert.match(app, /computePaymentStatus\(p\.price, safePaid\)/);
   assert.match(app, /Amount Due/);
@@ -94,6 +94,8 @@ test('payments apply to the current period via the API and attendance stores mem
   assert.match(app, /memberDocId,/);
   assert.match(app, /const receipt = \{ \.\.\.\(res\.payment \|\| \{\}\), receiptNo: res\.receiptNo, member: res\.member \|\| \{\}, period: res\.period \|\| null \}/);
   assert.match(app, /printReceipt\(receipt\)/);
+  assert.match(app, /data-payment-tab="history"/);
+  assert.match(app, /periodId,/);
 
   // Legacy payments/attendance records match by either document ID or business Member ID.
   assert.match(app, /p\.memberDocId === id \|\| p\.memberId === id \|\| \(m\.memberId && p\.memberId === m\.memberId\)/);

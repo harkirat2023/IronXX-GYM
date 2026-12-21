@@ -79,10 +79,21 @@ test('normalizePlan keeps only valid plans and whitelisted fields', () => {
     benefits: ['Locker access', 'Steam bath', 'Diet guide'],
     order: 2,
     popular: true,
+    promotionEnabled: false,
   });
   assert.deepEqual(Object.keys(plan).sort(), [
-    'benefits', 'days', 'durationLabel', 'id', 'name', 'order', 'popular', 'price',
+    'benefits', 'days', 'durationLabel', 'id', 'name', 'order', 'popular', 'price', 'promotionEnabled',
   ]);
+});
+
+test('plan normalization supports existing field aliases and keeps explicit hidden plans private', () => {
+  assert.deepEqual(pd.normalizePlan({ id: 'legacy-plan', data: { planName: 'Quarterly', durationDays: 90, amount: 4000, features: ['Gym access'] } }), {
+    id: 'legacy-plan', name: 'Quarterly', days: 90, price: 4000, durationLabel: '', benefits: ['Gym access'], order: 90, popular: false, promotionEnabled: false,
+  });
+  for (const flag of ['active', 'isActive', 'public', 'published', 'visible']) {
+    assert.equal(pd.normalizePlan({ id: 'hidden-plan', data: { name: 'Hidden', days: 30, price: 1500, [flag]: false } }), null);
+  }
+  assert.equal(pd.normalizePlan({ id: 'promo-plan', data: { name: 'Offer', days: 105, price: 4000, promotionEnabled: true } }).promotionEnabled, true);
 });
 
 test('normalizePlan rejects hidden or malformed plans', () => {
@@ -294,7 +305,7 @@ test('buildPublicSiteData exposes only whitelisted top-level keys and metadata',
   assert.equal(JSON.stringify(data).includes('hidden'), false);
   assert.equal(data.plans.length, 1);
   assert.deepEqual(Object.keys(data.plans[0]).sort(), [
-    'benefits', 'days', 'durationLabel', 'id', 'name', 'order', 'popular', 'price',
+    'benefits', 'days', 'durationLabel', 'id', 'name', 'order', 'popular', 'price', 'promotionEnabled',
   ]);
 });
 

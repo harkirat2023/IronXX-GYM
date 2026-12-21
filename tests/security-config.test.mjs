@@ -180,7 +180,7 @@ test('function classification matches the implementation files', () => {
     .map((f) => f.replace(/\.js$/, ''))
     .sort();
 
-  const ownerOnly = ['convert-lead', 'create-member', 'record-payment', 'renew-membership', 'review-membership-application', 'send-whatsapp'];
+  const ownerOnly = ['convert-lead', 'create-member', 'record-payment', 'renew-membership', 'review-membership-application', 'send-whatsapp', 'update-member-id'];
   const publicFns = ['ai-chat', 'public-site-data', 'submit-public-lead', 'submit-membership-application'];
   assert.deepEqual(files, [...ownerOnly, ...publicFns].sort());
 
@@ -197,7 +197,7 @@ test('function classification matches the implementation files', () => {
     assert.equal(src.includes('createOwnerHandler'), false, `${name} must not be wired to the owner handler`);
   }
   assert.equal(/Public \(no auth\):\s+public-site-data, submit-public-lead, submit-membership-application, ai-chat/.test(toml), true);
-  assert.equal(/Owner-only \(Bearer\):\s+create-member, renew-membership, record-payment, convert-lead, review-membership-application, send-whatsapp/.test(toml), true);
+  assert.equal(/Owner-only \(Bearer\):\s+create-member, renew-membership, record-payment, convert-lead, review-membership-application, send-whatsapp, update-member-id/.test(toml), true);
 });
 
 test('client assets never contain admin credentials or owner-claim assignment logic', () => {

@@ -37,6 +37,10 @@ See [Firebase setup](FIREBASE_SETUP.md), [security architecture](SECURITY_ARCHIT
 
 See [WhatsApp setup and operating modes](WHATSAPP_SETUP.md) for Mock, Manual and optional Cloud API behavior. Manual mode does not confirm delivery; Cloud sends require server credentials and explicit dashboard enablement and may incur Meta charges.
 
+## Membership plan publication
+
+The `plans` Firestore collection is the only public price source. Existing plans stay hidden when any supported visibility flag is explicitly `false`; legacy records without those flags remain visible if their name, duration and price are valid. In the owner portal, edit a plan to turn on **Offer as a promotional bonus-validity option** before a bonus-duration variant appears publicly. The confirmed plan seed is opt-in and only creates missing IDs; it does not overwrite existing data. After configuring `FIREBASE_SERVICE_ACCOUNT` for the intended project, run `node scripts/seed-membership-plans.js` only when you decide those records should be created. The script has not been run against production.
+
 ## Owner access
 
 Create/enable the intended owner account in Firebase Authentication, then assign its Firebase UID the server-signed `owner: true` custom claim using `scripts/set-owner-claim.js`. Never grant the claim from browser code. See [FIREBASE_SETUP.md](FIREBASE_SETUP.md).
