@@ -8,7 +8,7 @@ Run from the repository root:
 node --test tests/*.test.mjs
 ```
 
-Latest verified result after the no-Storage change: **152 passed, 0 failed**. Tests cover Firebase Admin parsing, auth/owner claim enforcement, rules/configuration, public content and lead handlers, membership services and frontend source expectations. They use local fakes and do not prove production Firebase/Netlify connectivity.
+Latest verified result: **160 passed, 0 failed**. Tests cover Firebase Admin parsing, auth/owner claim enforcement, Firestore-only configuration, public content/lead/application handlers, WhatsApp mode utilities, membership services and frontend source expectations. They use local fakes and do not prove production Firebase/Netlify connectivity or Meta delivery.
 
 JavaScript syntax check (PowerShell):
 
@@ -16,6 +16,8 @@ JavaScript syntax check (PowerShell):
 Get-ChildItem -Recurse -File -Include *.js,*.mjs | Where-Object { $_.FullName -notmatch '\\node_modules\\' } | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
 ```
 
-## Manual checks still required
+## Browser and manual checks
 
-Configure Firebase web settings and Admin credentials, deploy rules, assign owner claim, then use `netlify dev` to verify homepage data/enquiry, owner login, dashboard reads and each owner mutation. Repeat against a Netlify deploy and inspect browser console/network requests. Check desktop/tablet/mobile layout. Live checks require valid project access and were not represented as passed here.
+A local static-server attempt could not be reached by the isolated browser runtime, so screenshot and interactive visual verification were not completed. The authenticated dashboard also needs a Firebase owner session.
+
+Configure Firebase web settings and Admin credentials, deploy rules, assign the owner claim, then use `netlify dev` to verify homepage data and enquiries, owner login, dashboard reads and each owner mutation. Repeat against a Netlify deploy and inspect browser console/network requests. Check desktop, tablet and mobile layout. Live checks require valid project access and were not represented as passed here.

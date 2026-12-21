@@ -191,6 +191,9 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
     }
     const fatherName = cleanSingleLine(input.fatherName, 80);
     const emergency = cleanSingleLine(input.emergency, 24);
+    const whatsapp = cleanSingleLine(input.whatsapp || input.phone, 24);
+    const whatsappConsent = input.whatsappConsent === true;
+    const whatsappMarketingConsent = input.whatsappMarketingConsent === true;
     const gender = cleanSingleLine(input.gender || 'Other', 20) || 'Other';
     const dob = optionalDate(input.dob, 'Date of birth', 'dob');
     const dateToday = todayInIst(new Date(currentMs()));
@@ -302,6 +305,9 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         name,
         fatherName,
         phone,
+        whatsapp,
+        whatsappConsent,
+        whatsappMarketingConsent,
         emergency,
         gender,
         dob,
@@ -357,6 +363,7 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
     const todayDefault = todayInIst(new Date(msForDefault));
     const paymentDate = optionalDate(input.paymentDate, 'Payment date', 'paymentDate') || todayDefault;
     const notes = cleanMultiline(input.notes, 300);
+    const shiftNo = cleanSingleLine(input.shiftNo, 40);
 
     let requestedPaid = null; // null = default to full plan price
     if (input.amountPaid !== undefined && input.amountPaid !== null && input.amountPaid !== '') {
@@ -439,6 +446,7 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         date: paymentDate,
         notes: notes || `Membership renewal – ${plan.name}`,
         receiptNo,
+        shiftNo,
         periodId: periodRef.id,
         planId: plan.id,
         planName: plan.name,
@@ -506,6 +514,7 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
     const todayDefault = todayInIst(new Date(msForDefault));
     const paymentDate = optionalDate(input.date, 'Payment date', 'date') || todayDefault;
     const notes = cleanMultiline(input.notes, 300);
+    const shiftNo = cleanSingleLine(input.shiftNo, 40);
     const idempotencyKey = requireIdempotencyKey(input.idempotencyKey);
     const opRef = operationRef(db, 'record-payment', `${memberDocId}:${idempotencyKey}`);
     const memberRef = db.collection('members').doc(memberDocId);
@@ -544,6 +553,7 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         date: paymentDate,
         notes,
         receiptNo,
+        shiftNo,
         periodId,
         planName: period && period.planName ? period.planName : (member.plan || ''),
         paymentType: 'General Payment',

@@ -163,11 +163,14 @@ function normalizeGymInfo(gymInfo, siteContent) {
 function normalizePlan(doc) {
   const raw = doc && typeof doc.data === 'function' ? doc.data() : doc && doc.data;
   const data = raw && typeof raw === 'object' ? raw : {};
-  if (data.active === false) return null;
+  // Older owner-created documents may use different field names. Missing
+  // visibility fields remain public for backward compatibility; an explicit
+  // false in any supported visibility flag always keeps a plan private.
+  if (data.active === false || data.isActive === false || data.public === false || data.published === false || data.visible === false) return null;
 
-  const name = cleanSingleLine(data.name, 80);
-  const days = Number(data.days);
-  const price = Number(data.price);
+  const name = cleanSingleLine(data.name || data.planName || data.title, 80);
+  const days = Number(data.days ?? data.durationDays ?? data.validityDays);
+  const price = Number(data.price ?? data.amount);
 
   if (!name || !Number.isFinite(days) || days < 1 || days > 3650) return null;
   if (!Number.isFinite(price) || price < 0 || price > 10000000) return null;
@@ -182,10 +185,11 @@ function normalizePlan(doc) {
     name,
     days: Math.round(days),
     price: Math.round(price * 100) / 100,
-    durationLabel: cleanSingleLine(data.durationLabel, 40),
-    benefits: normalizeStringArray(data.benefits, 12, 140),
+    durationLabel: cleanSingleLine(data.durationLabel || data.validityLabel, 40),
+    benefits: normalizeStringArray(data.benefits || data.features, 12, 140),
     order,
     popular: data.popular === true,
+    promotionEnabled: data.promotionEnabled === true,
   };
 }
 

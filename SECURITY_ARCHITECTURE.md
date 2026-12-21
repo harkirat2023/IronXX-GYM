@@ -1,24 +1,20 @@
 # Security architecture
 
-## Trust boundaries
+Firebase Authentication and Firestore remain active. Firebase Storage is not configured, initialized, or required. Member avatars are generated from names; homepage images use local static files or validated HTTPS URLs.
 
-- Browser Firebase config is public. Firestore and Storage rules use the strict server-signed Firebase custom claim `owner === true`.
-- Owner mutations (`create-member`, `renew-membership`, `record-payment`, `convert-lead`) pass through Netlify Functions. The shared handler verifies a Firebase ID token with revocation checking, requires the owner claim, validates method/content type/body and applies rate limiting before invoking the service.
-- Public site data, enquiry and AI chat functions use Firebase Admin SDK. Lead submission validates and normalizes fields, rate limits and deduplicates. Admin SDK bypasses Firebase rules.
-- Membership period writes and bookkeeping are denied to browser clients. Membership operations use Firestore transactions and idempotency records.
+## Access controls
 
-## Rules and operational controls
+- Owner pages check the server-signed Firebase custom claim `owner === true` after forcing an ID-token refresh.
+- Protected membership/payment endpoints verify the bearer ID token server-side with revocation checks, require the owner claim, validate requests, rate limit, and use safe error responses.
+- Public site data and public lead submission execute through Netlify Functions with Firebase Admin SDK. Lead submission validates fields and uses dedupe/rate limits.
+- Firestore rules restrict operational collections to owner claims, deny browser writes to membership periods and bookkeeping collections, and default deny unmatched paths.
+- Admin credentials stay in server environment configuration. Never deploy them as browser assets.
 
-`firestore.rules` permits owner access to operational collections, owner reads and server-only writes for membership history, and denies backend bookkeeping collections and all unmatched paths. The app does not initialize or deploy Firebase Storage. Deploy using `firebase deploy --only firestore:rules --project ironxx-gym`.
+## Free-tier boundaries and outstanding risks
 
-Grant/remove claims only through `scripts/set-owner-claim.js`; protect `FIREBASE_SERVICE_ACCOUNT`. Rotate a service account key in Google Cloud/Firebase if exposed, update Netlify, then revoke/delete the old key. Configure public endpoint origin restrictions and production secrets in Netlify.
-
-## Remaining risks and limits
-
-- Client Firebase configuration in the source is intentionally placeholder-only and must be populated for the site to connect.
-- Storage rules currently allow an authorized owner read/write across all paths; they do not validate MIME type, size or path ownership.
-- Public endpoint in-memory rate limiting may be instance-local on serverless deployments. Lead dedupe is persisted, but distributed throttling is not guaranteed.
-- `ai-chat` is public and depends on OpenAI configuration; prompt abuse/cost controls remain an operational concern.
-- No CSP is configured in `netlify.toml`; its comment says a tailored policy remains pending.
-- Owner claim assignment, deployed rules, production origins, and actual service behavior require operator verification.
-- No email, WhatsApp, campaigns, message logs, or scheduled membership automation exists in this Phase 2 code.
+- Browser Firebase configuration is public client configuration; it is not an authorization control.
+- In-memory Netlify rate limiting can be instance-local. Persistent lead deduplication helps with duplicate submissions but does not provide a global throttle.
+- Some dashboard sections still make broad collection reads; pagination and read reduction remain unfinished.
+- A third-party CDN supplies jsPDF for on-demand local receipt generation. If unavailable, PDF actions fail gracefully; the script is not bundled locally.
+- CSP is not configured. Production origins, rules deployment and owner claim assignment require operator verification.
+- Membership application submission, owner review and UPI report decisions are implemented locally. WhatsApp Mock, Manual and gated Cloud API functions are present, but scheduled expiry/welcome/renewal sending and live Meta delivery have not been verified or implemented as a production schedule. Email automation is not implemented.

@@ -33,14 +33,14 @@
   <!-- APP SHELL: shown only after authentication -->
   <div id="appShell" class="screen">
     <aside id="sidebar" aria-label="Dashboard navigation">
-      <div class="brand">IRONX<br><span>FITNESS CLUB</span></div>
+      <div class="brand"><svg class="sidebar-mark" viewBox="0 0 64 24" aria-hidden="true"><path d="M4 6v12M10 3v18M16 7v10M22 11h20M48 7v10M54 3v18M60 6v12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><strong>IRONX</strong><span>FITNESS CLUB</span><small>OWNER PORTAL</small></div>
       <nav aria-label="Primary navigation">
         <button class="nav-btn active" type="button" data-view="dashboard">Dashboard</button>
         <button class="nav-btn" type="button" data-view="members">Members</button>
         <button class="nav-btn" type="button" data-view="payments">Payments</button>
         <button class="nav-btn" type="button" data-view="staff">Staff &amp; Expenses</button>
         <button class="nav-btn" type="button" data-view="leads">Leads &amp; Enquiries</button>
-        <button class="nav-btn" type="button" data-view="applications">Applications</button>
+        <button class="nav-btn" type="button" data-view="applications">Applications <span class="nav-count" id="applicationsNavCount" hidden></span></button>
         <button class="nav-btn" type="button" data-view="reports">Reports</button>
         <details class="nav-secondary">
           <summary>More tools</summary>
@@ -48,8 +48,8 @@
           <button class="nav-btn" type="button" data-view="website">Website Content</button>
           <button class="nav-btn" type="button" data-view="attendance">Attendance</button>
           <button class="nav-btn" type="button" data-view="dailyregister">Daily Register</button>
-          <button class="nav-btn" type="button" data-view="expenses">Expenses</button>
           <button class="nav-btn" type="button" data-view="settings">Gym Info &amp; Settings</button>
+          <button class="nav-btn" type="button" data-view="communications">WhatsApp Communications</button>
         </details>
       </nav>
       <div class="sidebar-footer">
@@ -62,7 +62,7 @@
       <header id="topbar">
         <button id="menuToggle" class="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="sidebar"><span></span><span></span><span></span></button>
         <div class="topbar-brand"><span class="topbar-eyebrow">IRONX FITNESS CLUB</span><h2 id="viewTitle">Dashboard</h2></div>
-        <span id="userInfo"></span>
+        <div class="topbar-tools"><div class="global-search-wrap"><label class="global-search"><span class="sr-only">Search members or payment receipts</span><input id="globalSearch" type="search" placeholder="Search member, phone, ID or receipt…"><span aria-hidden="true">⌕</span></label><div class="global-search-results" id="globalSearchResults" hidden></div></div><button class="icon-button" id="notificationBtn" type="button" aria-label="Review pending applications">♧<span class="notification-dot" id="notificationDot" hidden></span></button><button class="owner-menu" id="ownerMenu" type="button"><span class="owner-avatar" id="ownerAvatar">O</span><span id="userInfo">Owner</span><span aria-hidden="true">⌄</span></button></div>
       </header>
       <section id="content" aria-live="polite"></section>
     </main>

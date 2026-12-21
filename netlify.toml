@@ -7,8 +7,8 @@
 
 # API routing: /api/<name> -> Netlify Function <name>.
 # Function classification (Phase 2):
-#   Public (no auth):      public-site-data, submit-public-lead, ai-chat
-#   Owner-only (Bearer):   create-member, renew-membership, record-payment, convert-lead
+#   Public (no auth):      public-site-data, submit-public-lead, submit-membership-application, ai-chat
+#   Owner-only (Bearer):   create-member, renew-membership, record-payment, convert-lead, review-membership-application, send-whatsapp
 #   Webhooks:              none yet (Phase 3 / provider integration)
 # Owner-only functions verify a Firebase ID token server-side and require the
 # server-signed custom claim `owner === true`.
@@ -100,6 +100,18 @@
 
 [[redirects]]
   from = "/TESTING_REPORT.md"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/DATABASE_SCHEMA.md"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/IMPLEMENTATION_REPORT.md"
   to = "/404.html"
   status = 404
   force = true

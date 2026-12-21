@@ -114,8 +114,8 @@ test('dates use Asia/Kolkata and live status helpers from the shared membership 
 
 test('reports, exports and backups include Phase 2 collections and status-aware filters', () => {
   assert.match(app, /const active = memberStatuses\.filter\(\(s\) => s === 'Active' \|\| s === 'Expiring Soon'\)\.length/);
-  assert.match(app, /const expiringSoon = memberStatuses\.filter\(\(s\) => s === 'Expiring Soon'\)\.length/);
-  for (const col of ['members', 'membershipPeriods', 'plans', 'payments', 'attendance', 'leads', 'expenses', 'staff', 'salaryPayments', 'gymInfo', 'siteContent', 'staffAttendance', 'staffTasks', 'reminders']) {
+  assert.match(app, /const alerts = members\s+\.filter\(\(m\) => m\.inactive !== true && m\.expiryDate && m\.expiryDate >= todayStr && m\.expiryDate <= in7\)/);
+  for (const col of ['members', 'membershipPeriods', 'plans', 'payments', 'attendance', 'leads', 'expenses', 'staff', 'salaryPayments', 'gymInfo', 'siteContent', 'staffAttendance', 'staffTasks', 'reminders', 'membershipApplications', 'communicationSettings', 'messageLogs']) {
     assert.match(app, new RegExp(`backupJSON[\\s\\S]*'${col}'`), `backupJSON should export ${col}`);
   }
   assert.match(app, /deriveMemberStatus\(m, today\(\)\) === 'Expired'/);
@@ -125,4 +125,24 @@ test('styles define status, payment and summary classes used by the dashboard', 
   for (const cls of ['.badge--active', '.badge--expiring-soon', '.badge--expired', '.badge--inactive', '.badge--paid', '.badge--partial', '.badge--pending', '.member-summary', '.renew-summary', '.table-scroll', '.modal-actions']) {
     assert.equal(css.includes(cls), true, `missing CSS class ${cls}`);
   }
+});
+
+test('dashboard uses initials avatars, has no member upload path, and offers local PDF receipts', () => {
+  assert.match(app, /function memberInitials\(name\)/);
+  assert.match(app, /member-avatar/);
+  assert.doesNotMatch(app, /firebase\.storage\(|storage\.ref\(|getUserMedia\(/);
+  assert.match(app, /Download PDF/);
+  assert.match(app, /Preview \/ Print/);
+  assert.match(app, /pdf\.output\('blob'\)/);
+});
+
+test('dashboard renders eight data-backed KPI actions, real payment trend, alerts and quick actions', () => {
+  assert.match(app, /dashboard-kpis/);
+  assert.match(app, /Monthly Collection Trend/);
+  assert.match(app, /payArr\.filter\(\(p\) => String\(p\.date \|\| ''\)\.startsWith\(m\)\)/);
+  assert.match(app, /data-dash-view="payments"/);
+  assert.match(app, /dashAddMember/);
+  assert.match(app, /dashPay/);
+  assert.match(app, /dashReport/);
+  assert.match(app, /Pending Applications/);
 });

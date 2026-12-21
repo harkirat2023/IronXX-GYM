@@ -1,0 +1,1 @@
+Place the gym-provided genuine UPI QR image here as upi-qr.png. Do not use a generated or sample QR. The public application displays an unavailable message when the image is absent; Pay at the gym remains available.

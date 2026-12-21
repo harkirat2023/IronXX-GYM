@@ -297,6 +297,38 @@ function bindShell() {
       loadView(btn.dataset.view);
     });
   });
+  $('#notificationBtn')?.addEventListener('click', () => loadView('applications'));
+  $('#ownerMenu')?.addEventListener('click', () => {
+    const user = auth.currentUser;
+    showModal(`<h3>Owner profile</h3><p>${esc(user?.email || 'Owner')}</p><div class="modal-actions"><button type="button" class="btn btn-outline" id="profileLogout">Logout</button><button type="button" class="btn btn-gold" id="profileClose">Close</button></div>`);
+    $('#profileLogout').onclick = () => $('#logoutBtn')?.click(); $('#profileClose').onclick = closeModal;
+  });
+  let searchTimer = null;
+  $('#globalSearch')?.addEventListener('input', (event) => {
+    clearTimeout(searchTimer);
+    const query = String(event.target.value || '').trim();
+    const resultBox = $('#globalSearchResults');
+    if (!resultBox) return;
+    if (query.length < 2) { resultBox.hidden = true; return; }
+    searchTimer = setTimeout(async () => {
+      try {
+        const [nameSnap, idSnap, phoneSnap, receiptSnap] = await Promise.all([
+          db.collection('members').orderBy('name').startAt(query).endAt(`${query}\uf8ff`).limit(5).get(),
+          db.collection('members').where('memberId', '==', query.toUpperCase()).limit(3).get(),
+          db.collection('members').where('phone', '==', query).limit(3).get(),
+          db.collection('payments').where('receiptNo', '==', query).limit(3).get(),
+        ]);
+        const unique = new Map();
+        [...nameSnap.docs, ...idSnap.docs, ...phoneSnap.docs].forEach((d) => unique.set(d.id, { id: d.id, ...d.data() }));
+        const memberResults = [...unique.values()].slice(0, 6);
+        resultBox.innerHTML = `${memberResults.map((m) => `<button type="button" data-search-member="${esc(m.id)}"><b>${esc(m.name)}</b><small>${esc(m.memberId)} · ${esc(m.phone)}</small></button>`).join('')}${receiptSnap.docs.map((d) => `<button type="button" data-search-payment="${esc(d.id)}"><b>Receipt ${esc(d.data().receiptNo)}</b><small>${esc(d.data().memberName || '')} · ${esc(money(d.data().amount))}</small></button>`).join('')}${!memberResults.length && !receiptSnap.size ? '<p>No matching members or receipts.</p>' : ''}`;
+        resultBox.hidden = false;
+        resultBox.querySelectorAll('[data-search-member]').forEach((btn) => btn.onclick = () => { resultBox.hidden = true; viewMember(btn.dataset.searchMember); });
+        resultBox.querySelectorAll('[data-search-payment]').forEach((btn) => btn.onclick = () => { resultBox.hidden = true; loadView('payments'); });
+      } catch (_) { resultBox.innerHTML = '<p>Search unavailable. Try again.</p>'; resultBox.hidden = false; }
+    }, 250);
+  });
+  document.addEventListener('click', (event) => { if (!event.target.closest('.global-search-wrap')) { const box = $('#globalSearchResults'); if (box) box.hidden = true; } });
 }
 
 /* --------------------------------------------------------------------------
@@ -337,6 +369,8 @@ function bindAuth() {
     if (shell) shell.classList.add('active');
     const userInfo = $('#userInfo');
     if (userInfo) userInfo.textContent = user.email || 'Signed in';
+    const ownerAvatar = $('#ownerAvatar');
+    if (ownerAvatar) ownerAvatar.textContent = String(user.displayName || user.email || 'O').trim().slice(0, 1).toUpperCase();
     if (!shellReady) {
       shellReady = true;
       loadView('dashboard');
@@ -381,6 +415,8 @@ async function renderView(view) {
     switch (view) {
       case 'dashboard': await renderDashboard(); break;
       case 'members': await renderMembers(); break;
+      case 'applications': await renderApplications(); break;
+      case 'communications': await renderCommunications(); break;
       case 'leads': await renderLeads(); break;
       case 'plans': await renderPlans(); break;
       case 'website': await renderWebsite(); break;
@@ -405,17 +441,72 @@ async function renderView(view) {
   }
 }
 
+async function renderApplications() {
+  const snap = await db.collection('membershipApplications').orderBy('createdAt', 'desc').get();
+  const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const pending = rows.filter((r) => r.status === 'Pending').length;
+  const navCount = $('#applicationsNavCount');
+  if (navCount) { navCount.textContent = String(pending); navCount.hidden = pending === 0; }
+  content().innerHTML = `<div class="section-toolbar"><div><h3>Membership Applications</h3><p class="field-help">Customer requests remain inactive until approved.</p></div><span class="badge badge--expiring-soon">${pending} pending</span></div>
+    <div class="search-bar"><input id="applicationSearch" placeholder="Search name, phone or reference" aria-label="Search applications"><select id="applicationStatus" aria-label="Filter application status"><option value="">All statuses</option><option>Pending</option><option>Approved</option><option>Rejected</option></select></div>
+    <div class="card table-scroll"><table id="applicationTable"><thead><tr><th>Reference</th><th>Submitted</th><th>Name</th><th>Phone</th><th>Plan</th><th>Join date</th><th>Payment</th><th>Status</th><th>Actions</th></tr></thead><tbody>${rows.length ? rows.map((r) => `<tr data-status="${esc(r.status)}"><td>${esc(r.applicationId)}</td><td>${esc(fmtDate(String(r.createdAt || '').slice(0, 10)))}</td><td>${esc(r.name)}</td><td>${esc(r.phone)}</td><td>${esc(r.planName)} · ${esc(money(r.planPrice))}</td><td>${esc(fmtDate(r.joiningDate))}</td><td>${esc(r.paymentReport?.status || 'Not Paid')}${r.paymentReport?.utr ? `<small> · ${esc(r.paymentReport.utr)}</small>` : ''}</td><td>${statusBadge(r.status)}</td><td><div class="row-actions"><button class="btn btn-sm" type="button" data-app-view="${esc(r.id)}">View</button>${r.paymentReport?.status === 'Verification Pending' ? `<button class="btn btn-sm btn-success" type="button" data-app-action="verify-payment" data-id="${esc(r.id)}">Verify UPI</button><button class="btn btn-sm btn-danger" type="button" data-app-action="reject-payment" data-id="${esc(r.id)}">Reject UPI</button>` : ''}${r.status === 'Pending' ? `<button class="btn btn-sm btn-success" type="button" data-app-action="approve" data-id="${esc(r.id)}">Approve</button><button class="btn btn-sm btn-danger" type="button" data-app-action="reject" data-id="${esc(r.id)}">Reject</button>` : ''}</div></td></tr>`).join('') : '<tr><td colspan="9">No applications received.</td></tr>'}</tbody></table></div>`;
+  const filter = () => { const q = ($('#applicationSearch')?.value || '').toLowerCase(); const st = $('#applicationStatus')?.value || ''; $$('#applicationTable tbody tr').forEach((tr) => { tr.hidden = !tr.textContent.toLowerCase().includes(q) || Boolean(st && tr.dataset.status !== st); }); };
+  $('#applicationSearch').addEventListener('input', filter); $('#applicationStatus').addEventListener('change', filter);
+  content().onclick = async (event) => {
+    const viewBtn = event.target.closest('[data-app-view]');
+    if (viewBtn) { const r = rows.find((x) => x.id === viewBtn.dataset.appView); if (r) showModal(`<h3>Application ${esc(r.applicationId)}</h3><div class="member-summary">${[['Name',r.name],['Phone',r.phone],['WhatsApp',r.whatsapp],['Email',r.email],['Plan',r.planName],['Price',money(r.planPrice)],['Joining date',fmtDate(r.joiningDate)],['Payment status',r.paymentReport?.status],['Reported amount',money(r.paymentReport?.claimedAmount)],['UTR',r.paymentReport?.utr],['Notes',r.notes]].map(([k,v])=>`<div><span>${esc(k)}</span><strong>${esc(v || '—')}</strong></div>`).join('')}</div>`); return; }
+    const actionBtn = event.target.closest('[data-app-action]'); if (!actionBtn) return;
+    const decision = actionBtn.dataset.appAction; const row = rows.find((x) => x.id === actionBtn.dataset.id); if (!row) return;
+    if (['reject', 'verify-payment', 'reject-payment'].includes(decision) && !confirm(`${decision === 'verify-payment' ? 'Verify the reported UPI payment for' : decision === 'reject-payment' ? 'Reject the reported UPI payment for' : 'Reject'} ${row.applicationId}?`)) return;
+    const reason = decision === 'reject' ? (prompt('Optional rejection reason:') || '') : '';
+    actionBtn.disabled = true;
+    try { const result = await authorizedPost('/api/review-membership-application', { applicationDocId: row.id, decision, reason, idempotencyKey: randomKey() }); toast(decision === 'approve' ? `Approved and registered as ${result.memberId}.` : decision === 'verify-payment' ? 'UPI payment marked verified.' : decision === 'reject-payment' ? 'UPI payment report rejected.' : 'Application rejected.'); await renderApplications(); }
+    catch (err) { toast(friendlyError(err, 'Could not review application.')); actionBtn.disabled = false; }
+  };
+}
+
+async function renderCommunications() {
+  const [membersSnap, settingsSnap, logsSnap] = await Promise.all([
+    db.collection('members').get(),
+    db.collection('communicationSettings').doc('main').get(),
+    db.collection('messageLogs').get(),
+  ]);
+  const settings = settingsSnap.exists ? settingsSnap.data() || {} : { mode: location.hostname === 'localhost' ? 'mock' : 'manual', automationEnabled: false, maxDailyMessages: 20, monthlyBudget: 0 };
+  const members = membersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const todayStr = today();
+  const targets = members.filter((m) => m.expiryDate && m.expiryDate >= todayStr && m.expiryDate <= addDaysIso(todayStr, 7));
+  const logs = logsSnap.docs.map((d) => d.data()).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, 30);
+  content().innerHTML = `<div class="section-toolbar"><div><h3>WhatsApp Communications</h3><p class="field-help">Manual mode is the production default. Cloud API sends only when explicitly enabled in settings and configured on the server.</p></div></div>
+    <div class="grid"><div class="stat"><div class="label">Communication mode</div><div class="value" style="font-size:20px">${esc(settings.mode || 'manual')}</div></div><div class="stat"><div class="label">Upcoming expiries (7 days)</div><div class="value">${targets.length}</div></div><div class="stat"><div class="label">Recent message records</div><div class="value">${logs.length}</div></div></div>
+    <div class="card"><h3>Automation settings</h3><form id="communicationSettingsForm"><div class="form-row"><div class="form-group"><label for="commMode">Mode</label><select id="commMode" name="mode"><option value="mock"${settings.mode === 'mock' ? ' selected' : ''}>Mock (simulate only)</option><option value="manual"${(settings.mode || 'manual') === 'manual' ? ' selected' : ''}>Manual (open WhatsApp)</option><option value="cloud"${settings.mode === 'cloud' ? ' selected' : ''}>Cloud API (may incur charges)</option></select></div><div class="form-group"><label for="commDaily">Maximum daily messages</label><input id="commDaily" type="number" min="1" max="500" name="maxDailyMessages" value="${esc(settings.maxDailyMessages || 20)}"></div></div><div class="form-row"><div class="form-group"><label for="commBudget">Monthly budget limit (₹; 0 disables budget cap)</label><input id="commBudget" type="number" min="0" step="1" name="monthlyBudget" value="${esc(settings.monthlyBudget || 0)}"></div><label class="check-label"><input type="checkbox" name="automationEnabled"${settings.automationEnabled === true ? ' checked' : ''}> Enable automatic Cloud API sends (explicitly authorizes chargeable sends)</label></div><p class="field-help">Cloud API stays non-sending unless mode is Cloud, this switch is enabled, and server credentials plus WHATSAPP_ENABLED=true are configured. WhatsApp charges vary by current Meta pricing; configure a budget before enabling.</p><button class="btn btn-gold" type="submit" style="max-width:220px">Save Settings</button></form></div>
+    <div class="card"><h3>Expiry reminders · next 7 days</h3>${targets.length ? `<div class="table-scroll"><table><thead><tr><th>Member</th><th>Plan</th><th>Expiry</th><th>Days left</th><th>Action</th></tr></thead><tbody>${targets.map((m) => `<tr><td>${esc(m.name)} (${esc(m.memberId)})</td><td>${esc(m.plan || '')}</td><td>${esc(fmtDate(m.expiryDate))}</td><td>${daysRemaining(m.expiryDate, todayStr)}</td><td><button class="btn btn-sm btn-outline" data-wa-member="${esc(m.id)}" type="button">Prepare WhatsApp</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-box">No memberships expire in the next seven days.</div>'}</div>
+    <div class="card"><h3>Recent message history</h3><div class="table-scroll"><table><thead><tr><th>Date</th><th>Member</th><th>Type</th><th>Mode</th><th>Status</th></tr></thead><tbody>${logs.length ? logs.map((l) => `<tr><td>${esc(fmtDate(String(l.createdAt || '').slice(0,10)))}</td><td>${esc(l.memberId || '')}</td><td>${esc(l.type || '')}</td><td>${esc(l.mode || '')}</td><td>${esc(l.status || '')}</td></tr>`).join('') : '<tr><td colspan="5">No messages recorded.</td></tr>'}</tbody></table></div></div>`;
+  $('#communicationSettingsForm').addEventListener('submit', async (event) => {
+    event.preventDefault(); const fd = new FormData(event.currentTarget); const mode = String(fd.get('mode') || 'manual');
+    if (mode === 'cloud' && !confirm('Cloud API messaging can incur charges. Save Cloud mode? Actual sends also require enabling automation and server credentials.')) return;
+    const payload = { mode, automationEnabled: event.currentTarget.elements.automationEnabled.checked, maxDailyMessages: Math.min(500, Math.max(1, Number(fd.get('maxDailyMessages')) || 20)), monthlyBudget: Math.max(0, Number(fd.get('monthlyBudget')) || 0), updatedAt: new Date().toISOString() };
+    try { await db.collection('communicationSettings').doc('main').set(payload, { merge: true }); toast('WhatsApp settings saved.'); await renderCommunications(); } catch (err) { toast(friendlyError(err, 'Could not save settings.')); }
+  });
+  content().querySelectorAll('[data-wa-member]').forEach((button) => button.addEventListener('click', async () => {
+    const member = members.find((m) => m.id === button.dataset.waMember); if (!member) return;
+    button.disabled = true;
+    try { const result = await authorizedPost('/api/send-whatsapp', { memberDocId: member.id, type: 'expiry' }); if (result.url) window.open(result.url, '_blank', 'noopener,noreferrer'); toast(result.mode === 'mock' ? 'Mock message recorded; no message was sent.' : result.mode === 'manual' ? 'WhatsApp opened. Press Send there; delivery is not confirmed.' : 'Cloud API message submitted.'); await renderCommunications(); }
+    catch (err) { toast(friendlyError(err, 'Could not prepare WhatsApp message.')); button.disabled = false; }
+  }));
+}
+
 /* --------------------------------------------------------------------------
    Dashboard overview
    -------------------------------------------------------------------------- */
 
 async function renderDashboard() {
-  const [membersSnap, leadsSnap, attSnap, paymentsSnap, expSnap] = await Promise.all([
+  const [membersSnap, leadsSnap, attSnap, paymentsSnap, expSnap, applicationsSnap] = await Promise.all([
     db.collection('members').get(),
     db.collection('leads').get(),
     db.collection('attendance').where('date', '==', today()).get(),
     db.collection('payments').get(),
     db.collection('expenses').get(),
+    db.collection('membershipApplications').where('status', '==', 'Pending').get(),
   ]);
 
   const members = membersSnap.docs.map((d) => d.data());
@@ -424,44 +515,51 @@ async function renderDashboard() {
   const expArr = expSnap.docs.map((d) => d.data());
 
   const todayStr = today();
-  const month = currentMonth();
+  const month = $('#dashMonth')?.value || currentMonth();
   const in7 = addDaysIso(todayStr, 7);
 
-  const newLeads = leadsArr.filter((l) => l.status === 'New').length;
-  const memberStatuses = members.map((m) => deriveMemberStatus(m, todayStr));
+  const memberDocs = membersSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const liveMembers = memberDocs.filter((m) => m.inactive !== true && m.archivedAt == null);
+  const leadsToFollow = leadsArr.filter((l) => l.status !== 'Joined' && l.status !== 'Not Interested' && l.followUpDate && l.followUpDate <= todayStr);
+  const memberStatuses = liveMembers.map((m) => deriveMemberStatus(m, todayStr));
   const active = memberStatuses.filter((s) => s === 'Active' || s === 'Expiring Soon').length;
-  const expiringSoon = memberStatuses.filter((s) => s === 'Expiring Soon').length;
   const expired = memberStatuses.filter((s) => s === 'Expired').length;
-  const newThisMonth = members.filter((m) => String(m.joiningDate || '').startsWith(month)).length;
-  const todayAtt = attSnap.size;
-  const monthPay = payArr.filter((p) => String(p.date || '').startsWith(month)).reduce((s, p) => s + (Number(p.amount) || 0), 0);
-  const pending = members.reduce((s, m) => s + (Number(m.pendingBalance) || 0), 0);
-  const monthExp = expArr.filter((e) => String(e.date || '').startsWith(month)).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const expiredMembers = liveMembers.filter((m) => deriveMemberStatus(m, todayStr) === 'Expired').slice(0, 3);
+  const selectedDate = new Date(`${month}-01T12:00:00`);
+  const selectedEnd = `${month}-${String(new Date(selectedDate.getFullYear(), selectedDate.getMonth() + 1, 0).getDate()).padStart(2, '0')}`;
+  const newThisMonth = liveMembers.filter((m) => String(m.joiningDate || m.createdAt || '').slice(0, 7) === month).length;
+  const monthlyPayments = payArr.filter((p) => String(p.date || '') >= `${month}-01` && String(p.date || '') <= selectedEnd);
+  const monthPay = monthlyPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+  const pending = liveMembers.reduce((s, m) => s + (Number(m.pendingBalance) || 0), 0);
+  const monthExp = expArr.filter((e) => String(e.date || '') >= `${month}-01` && String(e.date || '') <= selectedEnd).reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const alerts = members
-    .filter((m) => m.expiryDate && m.expiryDate >= todayStr && m.expiryDate <= in7)
+    .filter((m) => m.inactive !== true && m.expiryDate && m.expiryDate >= todayStr && m.expiryDate <= in7)
     .sort((a, b) => String(a.expiryDate).localeCompare(String(b.expiryDate)));
-
-  content().innerHTML = `
-    <div class="grid">
-      <div class="stat"><div class="label">Total Members</div><div class="value">${members.length}</div></div>
-      <div class="stat"><div class="label">Active</div><div class="value">${active}</div></div>
-      <div class="stat"><div class="label">Expiring Soon</div><div class="value" style="color:var(--gold)">${expiringSoon}</div></div>
-      <div class="stat"><div class="label">Expired</div><div class="value">${expired}</div></div>
-      <div class="stat"><div class="label">New This Month</div><div class="value">${newThisMonth}</div></div>
-      <div class="stat"><div class="label">Today's Attendance</div><div class="value">${todayAtt}</div></div>
-      <div class="stat"><div class="label">Monthly Collection</div><div class="value">${esc(money(monthPay))}</div></div>
-      <div class="stat"><div class="label">Pending Balance</div><div class="value">${esc(money(pending))}</div></div>
-      <div class="stat"><div class="label">Monthly Expenses</div><div class="value">${esc(money(monthExp))}</div></div>
-      <div class="stat"><div class="label">Monthly Net Income</div><div class="value">${esc(money(monthPay - monthExp))}</div></div>
-      <div class="stat"><div class="label">Total Leads</div><div class="value">${leadsArr.length}</div></div>
-      <div class="stat"><div class="label">New Leads</div><div class="value">${newLeads}</div></div>
-    </div>
-    <div class="card" style="margin-top:16px">
-      <h3>Expiry Alerts (next 7 days)</h3>
-      ${alerts.length
-        ? `<table><thead><tr><th>Name</th><th>Member ID</th><th>Plan</th><th>Expiry</th><th>Status</th></tr></thead><tbody>${alerts.map((m) => `<tr><td>${esc(m.name)}</td><td>${esc(m.memberId)}</td><td>${esc(m.plan || '')}</td><td>${esc(fmtDate(m.expiryDate))}</td><td>${memberStatusBadge(m)}</td></tr>`).join('')}</tbody></table>`
-        : '<p>No upcoming expiries.</p>'}
-    </div>`;
+  const recentPayments = payArr.slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, 5);
+  const pendingApps = applicationsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a,b)=>String(b.createdAt||'').localeCompare(String(a.createdAt||''))).slice(0,5);
+  const pendingAppCount = applicationsSnap.size;
+  const notificationDot = $('#notificationDot');
+  if (notificationDot) notificationDot.hidden = pendingAppCount === 0;
+  const months = Array.from({ length: 7 }, (_, i) => { const d = new Date(`${month}-01T12:00:00`); d.setMonth(d.getMonth() - (6 - i)); return d.toISOString().slice(0, 7); });
+  const trend = months.map((m) => payArr.filter((p) => String(p.date || '').startsWith(m)).reduce((sum, p) => sum + (Number(p.amount) || 0), 0));
+  const maxTrend = Math.max(...trend, 1);
+  const bars = trend.map((v, i) => { const x = 42 + i * 88; const h = Math.max(2, (v / maxTrend) * 132); return `<rect x="${x}" y="${166 - h}" width="48" height="${h}" rx="5" fill="url(#chartGold)"/><text x="${x + 24}" y="188" text-anchor="middle" class="chart-label">${esc(new Date(`${months[i]}-01T12:00:00`).toLocaleDateString('en-IN', { month: 'short' }))}</text>`; }).join('');
+  const points = trend.map((v, i) => `${66 + i * 88},${164 - (v / maxTrend) * 132}`).join(' ');
+  const kpi = (symbol, label, value, view, tone = '', filter = '') => `<button class="dash-kpi ${tone}" type="button" data-dash-view="${view}"${filter ? ` data-filter="${filter}"` : ''}><span class="dash-kpi__icon">${symbol}</span><span class="dash-kpi__copy"><span>${label}</span><strong>${value}</strong></span></button>`;
+  const render = () => {
+    content().innerHTML = `<div class="dash-head"><div><span class="eyebrow">OWNER PORTAL</span><h1>Dashboard</h1></div><label class="month-select">Month <input id="dashMonth" type="month" value="${esc(month)}"></label><div class="dash-actions"><button class="btn btn-gold" id="dashAddMember" type="button">＋ Add Member</button><button class="btn btn-outline" id="dashPay" type="button">Record Payment</button><button class="btn btn-outline" id="dashReport" type="button">Download Report</button></div></div>
+      <div class="dashboard-kpis">${kpi('●','Total Members',liveMembers.length,'members')}${kpi('✓','Active Members',active,'members','','active')}${kpi('×','Expired Members',expired,'members','','expired')}${kpi('＋','New This Month',newThisMonth,'members','','new')}${kpi('₹','Monthly Collection',esc(money(monthPay)),'payments','is-positive')}${kpi('≡','Pending Balance',esc(money(pending)),'members','is-warning','pending')}${kpi('₹','Monthly Expenses',esc(money(monthExp)),'expenses')}${kpi('↗','Monthly Net Income',esc(money(monthPay-monthExp)),'reports','is-positive')}</div>
+      <div class="dashboard-panels"><section class="card trend-panel"><div class="panel-heading"><h3>Monthly Collection Trend</h3><span>Last 7 months</span></div><svg class="collection-chart" viewBox="0 0 650 205" role="img" aria-label="Monthly collection chart"><defs><linearGradient id="chartGold" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f5c451"/><stop offset="1" stop-color="#a87920"/></linearGradient></defs><path class="chart-gridline" d="M35 34H630M35 76H630M35 118H630M35 160H630"/>${bars}<polyline points="${points}" fill="none" stroke="#ffe19a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></section>
+      <section class="card"><div class="panel-heading"><h3>Expiry Alerts</h3><button class="text-action" data-dash-view="members" data-filter="expiring" type="button">View All →</button></div>${alerts.length ? `<div class="alert-list">${alerts.slice(0,5).map((m)=>`<div class="alert-row"><span class="member-avatar">${esc(memberInitials(m.name))}</span><div><strong>${esc(m.name)}</strong><small>${esc(m.plan || '')} · ${esc(fmtDate(m.expiryDate))}</small></div><span class="badge badge--expiring-soon">${daysRemaining(m.expiryDate,todayStr)} days</span></div>`).join('')}</div>` : '<div class="empty-box">No memberships expire in the next 7 days.</div>'}<h4 class="dash-subheading">Expired members</h4>${expiredMembers.length ? expiredMembers.map((m)=>`<div class="alert-row"><span class="member-avatar">${esc(memberInitials(m.name))}</span><div><strong>${esc(m.name)}</strong><small>${esc(m.memberId)} · ${esc(fmtDate(m.expiryDate))}</small></div><span class="badge badge--expired">Expired</span></div>`).join('') : '<p class="field-help">No expired memberships.</p>'}</section>
+      <section class="card"><div class="panel-heading"><h3>Recent Payments</h3><button class="text-action" data-dash-view="payments" type="button">View All →</button></div>${recentPayments.length ? `<div class="recent-list">${recentPayments.map((p)=>`<div><span><strong>${esc(p.memberName || p.memberId || '')}</strong><small>${esc(fmtDate(p.date))}</small></span><b>${esc(money(p.amount))}</b></div>`).join('')}</div>` : '<div class="empty-box">No payments recorded.</div>'}</section></div>
+      <div class="dashboard-bottom"><section class="card"><div class="panel-heading"><h3>Pending Applications</h3><button class="btn btn-gold btn-sm" data-dash-view="applications" type="button">Review Applications (${pendingAppCount})</button></div>${pendingApps.length ? pendingApps.map((a)=>`<div class="compact-row"><span>${esc(a.name)} · ${esc(a.planName)}</span><span>${esc(fmtDate(a.joiningDate))}</span></div>`).join('') : '<div class="empty-box">No applications awaiting review.</div>'}</section><section class="card"><h3>Follow-up Alerts</h3>${leadsToFollow.length ? leadsToFollow.slice(0,5).map((l)=>`<button class="follow-row" type="button" data-dash-view="leads"><b>${esc(l.name)}</b><span>${esc(l.phone)} · Due ${esc(fmtDate(l.followUpDate))}</span></button>`).join('') : '<p class="field-help">No overdue membership or enquiry follow-ups.</p>'}</section></div>`;
+    $('#dashMonth').addEventListener('change', () => renderDashboard());
+    $('#dashAddMember').onclick = () => memberForm().catch((err) => toast(friendlyError(err, 'Could not open member form.')));
+    $('#dashPay').onclick = async () => { try { const snap = await db.collection('members').get(); const opts = snap.docs.map((d)=>{const m=d.data();return `<option value="${esc(d.id)}" data-mid="${esc(m.memberId||'')}">${esc(m.name||'Unnamed')} (${esc(m.memberId||'')})</option>`;}).join(''); paymentForm(opts); } catch (err) { toast(friendlyError(err, 'Could not load members.')); } };
+    $('#dashReport').onclick = () => exportCSV('payments', `payments-${month}.csv`).catch((err)=>toast(friendlyError(err,'Could not export payments.')));
+    content().querySelectorAll('[data-dash-view]').forEach((button)=>button.addEventListener('click',()=>{ if(button.dataset.filter) sessionStorage.setItem('memberFilter',button.dataset.filter); loadView(button.dataset.dashView); }));
+  };
+  render();
 }
 
 /* --------------------------------------------------------------------------
@@ -834,6 +932,8 @@ function leadForm(l = null) {
    -------------------------------------------------------------------------- */
 
 async function renderMembers() {
+  const initialFilter = sessionStorage.getItem('memberFilter') || '';
+  sessionStorage.removeItem('memberFilter');
   const snap = await db.collection('members').get();
   const arr = snap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
@@ -843,6 +943,7 @@ async function renderMembers() {
   content().innerHTML = `
     <div class="search-bar">
       <input id="mSearch" placeholder="Search name, phone, Member ID, plan or status" aria-label="Search members">
+      <select id="mStatusFilter" aria-label="Filter members"><option value="">All memberships</option><option value="active">Active</option><option value="expiring">Expiring soon</option><option value="expired">Expired</option><option value="pending">Pending balance</option><option value="new">Joined this month</option></select>
       <button class="btn btn-gold" id="addMemberBtn" type="button">+ Add Member</button>
     </div>
     <div class="card">
@@ -850,7 +951,7 @@ async function renderMembers() {
         <thead><tr><th>Member ID</th><th>Name</th><th>Phone</th><th>Plan</th><th>Status</th><th>Expiry</th><th>Pending</th><th>Actions</th></tr></thead>
         <tbody>${arr.length ? arr.map((m) => {
           const status = deriveMemberStatus(m, todayStr);
-          return `<tr>
+          return `<tr data-member-status="${esc(status.toLowerCase().replace(/\s+/g,'-'))}" data-member-pending="${Number(m.pendingBalance)||0}" data-member-joining="${esc(String(m.joiningDate||'').slice(0,7))}">
           <td>${esc(m.memberId)}</td><td><span class="member-name-cell"><span class="member-avatar" aria-hidden="true">${esc(memberInitials(m.name))}</span>${esc(m.name)}</span></td><td>${esc(m.phone)}</td><td>${esc(m.plan || '')}</td>
           <td>${statusBadge(status)}</td>
           <td>${esc(fmtDate(m.expiryDate))}</td><td>${esc(money(m.pendingBalance))}</td>
@@ -875,14 +976,20 @@ async function renderMembers() {
     });
   }
   const search = $('#mSearch');
-  if (search) {
-    search.addEventListener('input', (e) => {
-      const q = e.target.value.toLowerCase();
-      $$('#mTable tbody tr').forEach((tr) => {
-        tr.style.display = tr.textContent.toLowerCase().includes(q) ? '' : 'none';
-      });
+  const statusFilter = $('#mStatusFilter');
+  if (statusFilter && initialFilter) statusFilter.value = initialFilter;
+  const applyMemberFilters = () => {
+    const q = String(search?.value || '').toLowerCase(); const filter = statusFilter?.value || '';
+    $$('#mTable tbody tr').forEach((tr) => {
+      const status = tr.dataset.memberStatus; const matchStatus = !filter || (filter === 'active' && ['active','expiring-soon'].includes(status)) || (filter === 'expiring' && status === 'expiring-soon') || (filter === 'expired' && status === 'expired') || (filter === 'pending' && Number(tr.dataset.memberPending) > 0) || (filter === 'new' && tr.dataset.memberJoining === currentMonth());
+      tr.hidden = !tr.textContent.toLowerCase().includes(q) || !matchStatus;
     });
+  };
+  if (search) {
+    search.addEventListener('input', applyMemberFilters);
   }
+  statusFilter?.addEventListener('change', applyMemberFilters);
+  applyMemberFilters();
 
   bindActions(content(), async (action, id) => {
     if (action === 'view') await viewMember(id);
@@ -1257,6 +1364,7 @@ async function memberForm(m = null) {
         <div class="form-group"><label for="mfFather">Father/Guardian</label><input id="mfFather" name="fatherName" value="${esc(m?.fatherName || '')}" maxlength="80"></div>
         <div class="form-group"><label for="mfPhone">Mobile</label><input id="mfPhone" name="phone" value="${esc(m?.phone || '')}" maxlength="24" required></div>
       </div>
+      <div class="form-row"><div class="form-group"><label for="mfWhatsApp">WhatsApp number</label><input id="mfWhatsApp" name="whatsapp" value="${esc(m?.whatsapp || m?.phone || '')}" maxlength="24"></div><label class="check-label"><input type="checkbox" name="whatsappConsent"${m?.whatsappConsent === true ? ' checked' : ''}> WhatsApp membership updates consent recorded</label></div>
       <div class="form-row">
         <div class="form-group"><label for="mfEmergency">Emergency Contact</label><input id="mfEmergency" name="emergency" value="${esc(m?.emergency || '')}" maxlength="24"></div>
         <div class="form-group"><label for="mfGender">Gender</label><select id="mfGender" name="gender">${optionList(genderList, gender)}</select></div>
@@ -1355,6 +1463,7 @@ async function memberForm(m = null) {
     try {
       const fd = new FormData(form);
       const data = Object.fromEntries(fd.entries());
+      data.whatsappConsent = fd.has('whatsappConsent');
       delete data.paymentMethod;
       delete data.paymentDate;
       ['totalFee', 'amountPaid'].forEach((key) => { data[key] = Number(data[key]) || 0; });
@@ -1398,6 +1507,8 @@ async function memberForm(m = null) {
         name: String(data.name || ''),
         fatherName: String(data.fatherName || ''),
         phone: String(data.phone || ''),
+        whatsapp: String(data.whatsapp || data.phone || ''),
+        whatsappConsent: Boolean(data.whatsappConsent),
         emergency: String(data.emergency || ''),
         gender: String(data.gender || ''),
         dob: String(data.dob || ''),
@@ -1491,6 +1602,7 @@ function planForm(p = null) {
     : (typeof p?.benefits === 'string' ? p.benefits : '');
   const isActive = p ? p.active !== false : true;
   const isPopular = p?.popular === true;
+  const isPromotionEnabled = p?.promotionEnabled === true;
   const orderValue = p && Number.isFinite(Number(p.order)) ? Number(p.order) : '';
 
   showModal(`
@@ -1510,6 +1622,7 @@ function planForm(p = null) {
         <div class="check-row">
           <label class="check-label"><input type="checkbox" name="popular"${isPopular ? ' checked' : ''}> Show as “Popular” on the website</label>
           <label class="check-label"><input type="checkbox" name="active"${isActive ? ' checked' : ''}> Visible on the website</label>
+          <label class="check-label"><input type="checkbox" name="promotionEnabled"${isPromotionEnabled ? ' checked' : ''}> Offer as a promotional bonus-validity option</label>
         </div>
       </div>
       <button type="submit" class="btn btn-gold">Save</button>
@@ -1545,6 +1658,7 @@ function planForm(p = null) {
         order: orderRaw !== '' && Number.isFinite(Number(orderRaw)) ? Number(orderRaw) : Math.round(days),
         popular: fd.get('popular') === 'on',
         active: fd.get('active') === 'on',
+        promotionEnabled: fd.get('promotionEnabled') === 'on',
         updatedAt: new Date().toISOString(),
       };
       if (p) {
@@ -1914,6 +2028,7 @@ function paymentForm(mOpts) {
         <div class="form-group"><label for="payMethod">Method</label><select id="payMethod" name="method"><option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option></select></div>
       </div>
       <div class="form-group"><label for="payDate">Date</label><input id="payDate" type="date" name="date" value="${esc(today())}" required></div>
+      <div class="form-group"><label for="payShift">Shift / Reference Number (optional)</label><input id="payShift" name="shiftNo" maxlength="40" placeholder="e.g. SHIFT-02"></div>
       <div class="form-group"><label for="payNotes">Notes</label><textarea id="payNotes" name="notes" maxlength="300"></textarea></div>
       <p class="field-help">Payments are applied to the member's current membership period when one exists. The payment, member totals and period payment status are saved together.</p>
       <p id="payMsg" class="status-line" role="status" hidden></p>
@@ -1953,6 +2068,7 @@ function paymentForm(mOpts) {
         method: String(fd.get('method') || 'Cash'),
         date,
         notes: String(fd.get('notes') || '').trim(),
+        shiftNo: String(fd.get('shiftNo') || '').trim(),
         idempotencyKey,
       });
       const receipt = { ...(res.payment || {}), receiptNo: res.receiptNo, member: res.member || {}, period: res.period || null };
@@ -1969,33 +2085,47 @@ function paymentForm(mOpts) {
 }
 
 function printReceipt(p) {
-  const w = window.open('', '_blank');
-  if (!w) { toast('Allow pop-ups to print the receipt.'); return; }
   const member = p.member || {};
   const totalFee = Number.isFinite(Number(member.totalFee)) ? Number(member.totalFee) : (Number(p.totalFee) || 0);
-  // `member` is the post-payment snapshot returned by the backend.
   const paidAfter = Number.isFinite(Number(member.amountPaid)) ? Number(member.amountPaid) : (Number(p.paidAfter) || 0);
   const pending = Number.isFinite(Number(member.pendingBalance)) ? Number(member.pendingBalance) : Math.max(0, totalFee - paidAfter);
-  const amount = Number(p.amount) || 0;
-  const periodLine = p.period && p.period.planName
-    ? `<p>Applied To: ${esc(p.period.planName)} (valid to ${esc(fmtDate(p.period.expiryDate))})</p>`
-    : '';
-  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Receipt ${esc(p.receiptNo)}</title></head><body style="font-family:Arial;padding:20px">
-    <h2>IRONX FITNESS CLUB – UNISEX</h2>
-    <p>Shastri Nagar, Opposite 199 Store, Batala, Punjab | 9779767776</p>
-    <hr>
-    <h3>Fee Receipt</h3>
-    <p>Receipt No: ${esc(p.receiptNo)}</p>
-    <p>Date: ${esc(fmtDate(p.date))}</p>
-    <p>Member: ${esc(member.name)} (${esc(member.memberId)})</p>
-    ${periodLine}
-    <p>Amount Paid: ${esc(money(amount))}</p>
-    <p>Method: ${esc(p.method)}</p>
-    <p>Total Fee: ${esc(money(totalFee))} | Paid: ${esc(money(paidAfter))} | Pending: ${esc(money(pending))}</p>
-    <hr><p>Thank you!</p>
-    <script>window.print();<\/script>
-  </body></html>`);
-  w.document.close();
+  const planName = p.period?.planName || p.planName || member.plan || 'Membership';
+  const pdfBlob = () => {
+    const JsPDF = window.jspdf?.jsPDF;
+    if (!JsPDF) throw new Error('PDF library is unavailable. Check the connection and retry.');
+    const pdf = new JsPDF();
+    pdf.setFont('helvetica', 'bold'); pdf.setFontSize(18); pdf.text('IRONX FITNESS CLUB', 20, 22);
+    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10); pdf.text('UNISEX · Batala, Punjab', 20, 29);
+    pdf.setDrawColor(212, 175, 55); pdf.line(20, 35, 190, 35);
+    pdf.setFont('helvetica', 'bold'); pdf.setFontSize(14); pdf.text('PAYMENT RECEIPT', 20, 47);
+    const rows = [
+      ['Receipt No.', p.receiptNo || '—'], ['Shift / Reference', p.shiftNo || p.referenceNo || '—'],
+      ['Member ID', member.memberId || p.memberId || '—'], ['Member Name', member.name || p.memberName || '—'],
+      ['Membership Plan', planName], ['Payment Date', fmtDate(p.date)], ['Amount Paid', money(p.amount)],
+      ['Remaining Balance', money(pending)], ['Payment Method', p.method || '—'],
+    ];
+    let y = 61;
+    rows.forEach(([label, value], i) => {
+      if (i % 2 === 0) { pdf.setFillColor(246, 244, 237); pdf.rect(20, y - 5, 170, 10, 'F'); }
+      pdf.setFont('helvetica', 'bold'); pdf.text(label, 24, y + 1);
+      pdf.setFont('helvetica', 'normal'); pdf.text(String(value), 90, y + 1, { maxWidth: 96 });
+      y += 12;
+    });
+    pdf.setFontSize(9); pdf.text('Thank you for training with IRONX.', 20, y + 12);
+    return pdf.output('blob');
+  };
+  const download = () => {
+    try { const blob = pdfBlob(); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `IRONX-receipt-${String(p.receiptNo || 'receipt').replace(/[^A-Za-z0-9_-]/g, '')}.pdf`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 3000); }
+    catch (err) { toast(err.message || 'Could not generate PDF.'); }
+  };
+  showModal(`<h3>Receipt ${esc(p.receiptNo || '')}</h3><div class="member-summary">
+    <div><span>Member</span><strong>${esc(member.name || p.memberName || '')} (${esc(member.memberId || p.memberId || '')})</strong></div>
+    <div><span>Plan</span><strong>${esc(planName)}</strong></div><div><span>Paid</span><strong>${esc(money(p.amount))}</strong></div>
+    <div><span>Balance</span><strong>${esc(money(pending))}</strong></div></div>
+    <p class="field-help">Preview opens the generated PDF. It is created in your browser and is not uploaded.</p>
+    <div class="modal-actions"><button class="btn btn-gold" id="receiptDownload" type="button">Download PDF</button><button class="btn btn-outline" id="receiptPreview" type="button">Preview / Print</button></div>`);
+  $('#receiptDownload').onclick = download;
+  $('#receiptPreview').onclick = () => { try { const url = URL.createObjectURL(pdfBlob()); window.open(url, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(url), 60000); } catch (err) { toast(err.message || 'Could not generate PDF.'); } };
 }
 
 /* --------------------------------------------------------------------------
@@ -2152,12 +2282,15 @@ async function renderExpenses() {
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   content().innerHTML = `
+    <div class="page-tabs"><button class="page-tab" id="openStaffTab" type="button">Staff &amp; Salary</button><button class="page-tab is-active" type="button">Expenses</button></div>
+    <div class="grid"><div class="stat"><div class="label">Total Expenses</div><div class="value">${esc(money(arr.reduce((sum,e)=>sum+(Number(e.amount)||0),0)))}</div></div></div>
     <button class="btn btn-gold" id="addExpBtn" type="button" style="margin-bottom:12px;max-width:220px">+ Add Expense</button>
     <div class="card"><table>
       <thead><tr><th>Date</th><th>Category</th><th>Amount</th><th>Description</th></tr></thead>
       <tbody>${arr.length ? arr.map((e) => `<tr><td>${esc(fmtDate(e.date))}</td><td>${esc(e.category)}</td><td>${esc(money(e.amount))}</td><td>${esc(e.description || '')}</td></tr>`).join('') : '<tr><td colspan="4">No expenses recorded yet.</td></tr>'}</tbody>
     </table></div>`;
   $('#addExpBtn').addEventListener('click', () => expenseForm());
+  $('#openStaffTab').addEventListener('click', () => loadView('staff'));
 }
 
 function expenseForm() {
@@ -2218,6 +2351,7 @@ async function renderStaff() {
   const totalSalary = arr.reduce((s, x) => s + (Number(x.salary) || 0), 0);
 
   content().innerHTML = `
+    <div class="page-tabs"><button class="page-tab is-active" type="button">Staff &amp; Salary</button><button class="page-tab" id="openExpensesTab" type="button">Expenses</button></div>
     <div class="search-bar" style="flex-wrap:wrap">
       <span style="flex:1;min-width:180px">Total Monthly Salary: <b>${esc(money(totalSalary))}</b></span>
       <button class="btn btn-gold" id="addStaffBtn" type="button" style="width:auto">+ Add Staff</button>
@@ -2238,6 +2372,7 @@ async function renderStaff() {
     </tbody></table></div>`;
 
   $('#addStaffBtn').addEventListener('click', () => staffForm());
+  $('#openExpensesTab').addEventListener('click', () => loadView('expenses'));
   $('#printStaffBtn').addEventListener('click', () => {
     const w = window.open('', '_blank');
     if (!w) { toast('Allow pop-ups to print the staff list.'); return; }
@@ -2420,7 +2555,7 @@ async function backupJSON() {
   const cols = [
     'members', 'membershipPeriods', 'plans', 'payments', 'attendance', 'leads',
     'expenses', 'staff', 'salaryPayments', 'gymInfo', 'siteContent',
-    'staffAttendance', 'staffTasks', 'reminders',
+    'staffAttendance', 'staffTasks', 'reminders', 'membershipApplications', 'communicationSettings', 'messageLogs',
   ];
   const out = {};
   for (const c of cols) {

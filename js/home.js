@@ -282,9 +282,9 @@ function normalizeClientPlans(rawPlans) {
     .map((plan) => {
       if (!plan || typeof plan !== 'object') return null;
       const id = asString(plan.id).trim();
-      const name = asString(plan.name).trim();
-      const days = Number(plan.days);
-      const price = Number(plan.price);
+      const name = asString(plan.name || plan.planName || plan.title).trim();
+      const days = Number(plan.days ?? plan.durationDays ?? plan.validityDays);
+      const price = Number(plan.price ?? plan.amount);
       if (!id || !name || !Number.isFinite(days) || days < 1 || !Number.isFinite(price) || price < 0) return null;
       const order = Number.isFinite(Number(plan.order)) ? Number(plan.order) : days;
       return {
@@ -292,13 +292,14 @@ function normalizeClientPlans(rawPlans) {
         name,
         days: Math.round(days),
         price: Math.round(price * 100) / 100,
-        durationLabel: asString(plan.durationLabel).trim().slice(0, 40),
-        benefits: (Array.isArray(plan.benefits) ? plan.benefits : [])
+        durationLabel: asString(plan.durationLabel || plan.validityLabel).trim().slice(0, 40),
+        benefits: (Array.isArray(plan.benefits || plan.features) ? (plan.benefits || plan.features) : [])
           .map((benefit) => asString(benefit).trim())
           .filter(Boolean)
           .slice(0, 12),
         order,
         popular: plan.popular === true,
+        promotionEnabled: plan.promotionEnabled === true,
       };
     })
     .filter(Boolean)
@@ -624,12 +625,10 @@ function plansFallbackHtml(kind) {
   const phoneDisplay = formatPhoneDisplay(gym.phone) || gym.phone;
   const call = telHref(gym.phone);
   const wa = whatsappLink('Hi IRONX FITNESS CLUB! I would like to know about current membership plans.');
-  const title = kind === 'empty'
-    ? 'Membership plans will be published soon'
-    : 'Membership plans are temporarily unavailable';
+  const title = kind === 'empty' ? 'No membership plans are available right now' : 'Membership plans could not be loaded';
   const text = kind === 'empty'
-    ? `Our team is updating the plans shown on this website. Please call or WhatsApp us${phoneDisplay ? ` on ${escapeHtml(phoneDisplay)}` : ''} for current plans and pricing.`
-    : `We could not load the latest plans right now. Please call or WhatsApp us${phoneDisplay ? ` on ${escapeHtml(phoneDisplay)}` : ''} to confirm current plans and pricing.`;
+    ? `Please contact the gym${phoneDisplay ? ` on ${escapeHtml(phoneDisplay)}` : ''} for current membership options.`
+    : `There was a problem loading current plans. Please retry${phoneDisplay ? ` or contact the gym on ${escapeHtml(phoneDisplay)}` : ''}.`;
 
   return `<div class="plans-fallback" role="status">
     <span class="plans-fallback__icon" aria-hidden="true"><svg class="icon"><use href="#i-info"></use></svg></span>
@@ -638,6 +637,7 @@ function plansFallbackHtml(kind) {
     <div class="plans-fallback__actions">
       ${call ? `<a class="btn-primary" href="${escapeHtml(call)}"><svg class="icon" aria-hidden="true"><use href="#i-phone"></use></svg> Call the gym</a>` : ''}
       ${wa ? `<a class="btn-outline" href="${escapeHtml(wa)}" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-whatsapp"></use></svg> WhatsApp us</a>` : ''}
+      ${kind !== 'empty' ? '<button class="btn-outline plans-retry" type="button">Retry</button>' : ''}
     </div>
   </div>`;
 }
@@ -660,51 +660,58 @@ function renderPlans() {
     return;
   }
 
-  grid.innerHTML = state.plans.map((plan, index) => {
-    const popular = plan.popular === true;
-    const duration = formatDuration(plan);
-    const daysLabel = `${plan.days} ${plan.days === 1 ? 'day' : 'days'}`;
-    const showDays = duration.toLowerCase() !== daysLabel.toLowerCase();
-    const benefits = plan.benefits.length
-      ? `<ul class="plan-card__benefits">${plan.benefits.map((benefit) => (
-        `<li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg><span>${escapeHtml(benefit)}</span></li>`
-      )).join('')}</ul>`
-      : '<p class="plan-card__note">Contact us for complete plan details and inclusions.</p>';
-    const buttonClass = popular ? 'btn-primary' : 'btn-outline';
+  const groups = [
+    { key: 'monthly', title: 'Monthly', icon: 'i-dumbbell', accepts: (days) => days < 75 },
+    { key: 'quarterly', title: 'Quarterly', icon: 'i-flame', accepts: (days) => days >= 75 && days < 160 },
+    { key: 'half-yearly', title: 'Half-Yearly', icon: 'i-spark', accepts: (days) => days >= 160 && days < 300 },
+    { key: 'annual', title: 'Annual', icon: 'i-crown', accepts: (days) => days >= 300 },
+  ].map((group) => {
+    const options = state.plans.filter((plan) => group.accepts(plan.days));
+    const regular = options.filter((plan) => !plan.promotionEnabled).sort((a, b) => a.days - b.days);
+    const promotional = options.filter((plan) => plan.promotionEnabled).sort((a, b) => a.days - b.days);
+    const primary = regular[0] || null;
+    const variants = promotional.filter((plan) => plan.id !== primary?.id);
+    const visibleOptions = [...(primary ? [primary] : []), ...variants];
+    return { ...group, options: visibleOptions, initial: visibleOptions[0] || null };
+  }).filter((group) => group.options.length);
 
-    return `<article class="plan-card reveal${popular ? ' plan-card--popular' : ''}" style="--reveal-delay:${Math.min(index, 4) * 80}ms">
-      ${popular ? '<span class="plan-card__badge">Popular</span>' : ''}
-      <div class="plan-card__top">
-        <span class="plan-card__duration">${escapeHtml(duration)}</span>
-        ${showDays ? `<span class="plan-card__days">${escapeHtml(daysLabel)}</span>` : ''}
-      </div>
-      <h3 class="plan-card__name">${escapeHtml(plan.name)}</h3>
-      <div class="plan-card__price">
-        <span class="plan-card__currency">₹</span>
-        <span class="plan-card__amount">${escapeHtml(formatMoney(plan.price))}</span>
-        <span class="plan-card__period">/ ${escapeHtml(daysLabel)}</span>
-      </div>
-      ${benefits}
-      <button class="${buttonClass} plan-join-btn" type="button" data-plan-id="${escapeHtml(plan.id)}">
-        Join Now
-        <svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg>
-      </button>
+  grid.innerHTML = groups.map((group, index) => {
+    const plan = group.initial;
+    const offer = plan.promotionEnabled;
+    const daysLabel = `${plan.days} days validity`;
+    const benefits = plan.benefits.length
+      ? `<ul class="plan-card__benefits">${plan.benefits.map((benefit) => `<li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg><span>${escapeHtml(benefit)}</span></li>`).join('')}</ul>`
+      : '<div class="plan-card__benefits plan-card__benefits--empty" aria-hidden="true"></div>';
+    const options = group.options.length > 1 ? `<label class="plan-card__option-label">Choose validity<select class="plan-card__option" aria-label="${escapeHtml(group.title)} plan validity" data-plan-group="${group.key}">${group.options.map((option) => `<option value="${escapeHtml(option.id)}">${escapeHtml(option.name)}${option.promotionEnabled ? ' · Bonus validity' : ''}</option>`).join('')}</select></label>` : '';
+    return `<article class="plan-card reveal${plan.popular ? ' plan-card--popular' : ''}" data-plan-card="${group.key}" style="--reveal-delay:${Math.min(index, 3) * 80}ms">
+      <span class="plan-card__badge" data-plan-badge${offer || plan.popular ? '' : ' hidden'}>${offer ? 'Bonus validity' : 'Popular'}</span>
+      <div class="plan-card__icon" aria-hidden="true"><svg class="icon"><use href="#${group.icon}"></use></svg></div>
+      <p class="plan-card__eyebrow">${group.title}</p>
+      <h3 class="plan-card__name" data-plan-name>${escapeHtml(plan.name)}</h3>
+      ${options}
+      <div class="plan-card__price"><span class="plan-card__currency">₹</span><span class="plan-card__amount" data-plan-price>${escapeHtml(formatMoney(plan.price))}</span></div>
+      <p class="plan-card__validity" data-plan-validity>${escapeHtml(daysLabel)}</p>
+      <span class="plan-card__offer-note" data-plan-offer${offer ? '' : ' hidden'}>${offer ? `Offer · ${escapeHtml(plan.days)} days total` : ''}</span>
+      <div data-plan-benefits>${benefits}</div>
+      <button class="btn-primary plan-join-btn" type="button" data-plan-id="${escapeHtml(plan.id)}">Apply Now <svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg></button>
     </article>`;
   }).join('');
   observeReveals(grid);
 }
 
 function selectPlan(plan) {
+  const selected = $('#applicationPlanId');
+  const summary = $('#applicationSelectedPlan');
+  if (selected) selected.value = plan.id;
+  if (summary) summary.textContent = `${plan.name} · ${plan.days} days validity · ₹${formatMoney(plan.price)}`;
   const select = $('#enquiryPlan');
   if (select && Array.from(select.options).some((option) => option.value === plan.id)) {
     select.value = plan.id;
   }
-  const contact = $('#contact');
-  if (contact) {
-    contact.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
-  }
+  const formSection = $('#membershipApplication');
+  if (formSection) formSection.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
   window.setTimeout(() => {
-    const nameInput = $('#enquiryName');
+    const nameInput = $('#membershipApplicationForm [name="name"]');
     if (nameInput) nameInput.focus({ preventScroll: true });
   }, reducedMotion ? 0 : 700);
 }
@@ -1137,8 +1144,67 @@ function init() {
   initLightbox();
   initEnquiryForm();
 
+  const applicationForm = $('#membershipApplicationForm');
+  if (applicationForm) {
+    const message = $('#applicationMessage');
+    const paymentPreference = applicationForm.elements.paymentPreference;
+    paymentPreference.addEventListener('change', () => { $('#applicationUpi').hidden = paymentPreference.value !== 'UPI'; });
+    applicationForm.addEventListener('reset', (event) => {
+      if (!window.confirm('Clear the membership application?')) event.preventDefault();
+      else window.setTimeout(() => { $('#applicationPlanId').value = ''; $('#applicationSelectedPlan').textContent = 'Choose a plan above to begin.'; }, 0);
+    });
+    applicationForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const submit = applicationForm.querySelector('[type="submit"]');
+      const body = Object.fromEntries(new FormData(applicationForm).entries());
+      body.termsAccepted = applicationForm.elements.termsAccepted.checked;
+      body.whatsappConsent = applicationForm.elements.whatsappConsent.checked;
+      body.claimedAmount = Number(body.claimedAmount) || 0;
+      if (!body.planId) { message.textContent = 'Choose a current membership plan first.'; message.hidden = false; return; }
+      submit.disabled = true; submit.textContent = 'Submitting…'; message.hidden = true;
+      try {
+        const response = await fetch('/api/submit-membership-application', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || 'Could not submit the application.');
+        message.className = 'form-message form-message--success';
+        message.textContent = `Application received. Reference: ${result.applicationId}. The owner must review and approve it before membership starts.`;
+        message.hidden = false;
+        applicationForm.elements.name.value = ''; applicationForm.elements.phone.value = ''; applicationForm.elements.whatsapp.value = '';
+        applicationForm.elements.email.value = ''; applicationForm.elements.joiningDate.value = '';
+        applicationForm.elements.claimedAmount.value = ''; applicationForm.elements.utr.value = '';
+        applicationForm.elements.paymentDate.value = ''; applicationForm.elements.notes.value = '';
+        applicationForm.elements.termsAccepted.checked = false; applicationForm.elements.whatsappConsent.checked = false;
+      } catch (err) { message.className = 'form-message form-message--error'; message.textContent = err.message || 'Could not submit. Please contact the gym.'; message.hidden = false; }
+      finally { submit.disabled = false; submit.textContent = 'Submit Application'; }
+    });
+  }
+
   const plansGrid = $('#plansGrid');
   if (plansGrid) {
+    plansGrid.addEventListener('change', (event) => {
+      const select = event.target.closest('.plan-card__option');
+      if (!select) return;
+      const plan = state.plans.find((item) => item.id === select.value);
+      const card = select.closest('[data-plan-card]');
+      if (!plan || !card) return;
+      card.querySelector('[data-plan-name]').textContent = plan.name;
+      card.querySelector('[data-plan-price]').textContent = formatMoney(plan.price);
+      card.querySelector('[data-plan-validity]').textContent = `${plan.days} days validity`;
+      const badge = card.querySelector('[data-plan-badge]');
+      badge.hidden = !(plan.promotionEnabled || plan.popular);
+      badge.textContent = plan.promotionEnabled ? 'Bonus validity' : 'Popular';
+      const offerNote = card.querySelector('[data-plan-offer]');
+      offerNote.hidden = !plan.promotionEnabled;
+      offerNote.textContent = plan.promotionEnabled ? `Offer · ${plan.days} days total` : '';
+      const benefits = card.querySelector('[data-plan-benefits]');
+      benefits.innerHTML = plan.benefits.length
+        ? `<ul class="plan-card__benefits">${plan.benefits.map((benefit) => `<li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg><span>${escapeHtml(benefit)}</span></li>`).join('')}</ul>`
+        : '<div class="plan-card__benefits plan-card__benefits--empty" aria-hidden="true"></div>';
+      card.querySelector('.plan-join-btn').dataset.planId = plan.id;
+    });
+    plansGrid.addEventListener('click', (event) => {
+      if (event.target.closest('.plans-retry')) { loadPublicData(); return; }
+    });
     plansGrid.addEventListener('click', (event) => {
       const button = event.target.closest('.plan-join-btn');
       if (!button || !Array.isArray(state.plans)) return;

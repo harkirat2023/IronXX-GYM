@@ -18,6 +18,12 @@ service cloud.firestore {
     match /staff/{doc} { allow read, write: if isOwner(); }
     match /salaryPayments/{doc} { allow read, write: if isOwner(); }
     match /leads/{doc} { allow read, write: if isOwner(); }
+    // Public applications are created by the validated Netlify endpoint only.
+    match /membershipApplications/{doc} { allow read: if isOwner(); allow write: if false; }
+    match /applicationDedupe/{doc} { allow read, write: if false; }
+    match /verifiedUtrIndex/{doc} { allow read, write: if false; }
+    match /communicationSettings/{doc} { allow read, write: if isOwner(); }
+    match /messageLogs/{doc} { allow read: if isOwner(); allow write: if false; }
     match /gymInfo/{doc} { allow read, write: if isOwner(); }
     match /siteContent/{doc} { allow read, write: if isOwner(); }
     match /staffAttendance/{doc} { allow read, write: if isOwner(); }

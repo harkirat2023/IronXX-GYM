@@ -89,7 +89,7 @@ test('Firestore rules cover every collection with the intended owner/deny policy
   // without updating this test's explicit policy table.
   const known = new Set([
     ...ownerReadWrite, 'conversations', 'aiLogs', 'membershipPeriods',
-    'memberIdIndex', 'membershipOperationKeys', 'leadRateLimits', 'leadDedupe', '{document=**}',
+    'memberIdIndex', 'membershipOperationKeys', 'leadRateLimits', 'leadDedupe', 'membershipApplications', 'applicationDedupe', 'verifiedUtrIndex', 'communicationSettings', 'messageLogs', '{document=**}',
   ]);
   for (const name of blocks.keys()) {
     assert.equal(known.has(name), true, `unexpected rules block: ${name}`);
@@ -155,7 +155,7 @@ test('netlify.toml keeps API routing and blocks repository internals from static
   const mustBlock = [
     '/netlify/*', '/tests/*', '/scripts/*', '/README.md', '/PROJECT_AUDIT.md',
     '/FIREBASE_SETUP.md', '/SECURITY_ARCHITECTURE.md', '/MEMBERSHIP_LIFECYCLE.md',
-    '/ENVIRONMENT_VARIABLES.md', '/TESTING_REPORT.md', '/.env.example',
+    '/ENVIRONMENT_VARIABLES.md', '/TESTING_REPORT.md', '/DATABASE_SCHEMA.md', '/IMPLEMENTATION_REPORT.md', '/.env.example',
     '/firebase.json', '/firestore.rules', '/storage.rules', '/netlify.toml',
     '/package.json', '/package-lock.json', '/.gitignore',
   ];
@@ -180,8 +180,8 @@ test('function classification matches the implementation files', () => {
     .map((f) => f.replace(/\.js$/, ''))
     .sort();
 
-  const ownerOnly = ['convert-lead', 'create-member', 'record-payment', 'renew-membership'];
-  const publicFns = ['ai-chat', 'public-site-data', 'submit-public-lead'];
+  const ownerOnly = ['convert-lead', 'create-member', 'record-payment', 'renew-membership', 'review-membership-application', 'send-whatsapp'];
+  const publicFns = ['ai-chat', 'public-site-data', 'submit-public-lead', 'submit-membership-application'];
   assert.deepEqual(files, [...ownerOnly, ...publicFns].sort());
 
   for (const name of ownerOnly) {
@@ -189,14 +189,15 @@ test('function classification matches the implementation files', () => {
     assert.match(src, /createOwnerHandler\(/, `${name} must use the shared owner handler`);
     // Wrappers must not parse or trust raw request bodies/claims themselves.
     assert.equal(/event\.body|JSON\.parse|request\.auth|claims\.owner/.test(src), false, name);
-    assert.match(src, /createMembershipService/);
+    if (name === 'send-whatsapp') assert.match(src, /whatsapp/);
+    else assert.match(src, /createMembershipService/);
   }
   for (const name of publicFns) {
     const src = read(`netlify/functions/${name}.js`);
     assert.equal(src.includes('createOwnerHandler'), false, `${name} must not be wired to the owner handler`);
   }
-  assert.equal(/Public \(no auth\):\s+public-site-data, submit-public-lead, ai-chat/.test(toml), true);
-  assert.equal(/Owner-only \(Bearer\):\s+create-member, renew-membership, record-payment, convert-lead/.test(toml), true);
+  assert.equal(/Public \(no auth\):\s+public-site-data, submit-public-lead, submit-membership-application, ai-chat/.test(toml), true);
+  assert.equal(/Owner-only \(Bearer\):\s+create-member, renew-membership, record-payment, convert-lead, review-membership-application, send-whatsapp/.test(toml), true);
 });
 
 test('client assets never contain admin credentials or owner-claim assignment logic', () => {
