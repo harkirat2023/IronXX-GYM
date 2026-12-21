@@ -58,7 +58,12 @@ function createHandler({ getDb = defaultGetDb, now = () => Date.now() } = {}) {
           emergencyContact: normalizeIndianPhone(body.emergencyContact || ''), notes: cleanMultiline(body.notes, 500),
           planId, planName, planPrice, planDays, joiningDate, paymentPreference: body.paymentPreference === 'UPI' ? 'UPI' : 'At Gym',
           paymentReport: { status: body.paymentPreference === 'UPI' && claimedAmount > 0 ? 'Verification Pending' : 'Not Paid', claimedAmount, utr: cleanSingleLine(body.utr, 80), paymentDate: cleanSingleLine(body.paymentDate, 10) },
-          whatsappConsent: body.whatsappConsent === true, status: 'Pending', createdAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString(),
+          whatsappConsent: body.whatsappConsent === true, whatsappMarketingConsent: body.whatsappMarketingConsent === true,
+          whatsappConsentSource: body.whatsappConsent === true ? 'public_membership_application' : null,
+          whatsappConsentAt: body.whatsappConsent === true ? new Date(nowMs).toISOString() : null,
+          whatsappMarketingConsentSource: body.whatsappMarketingConsent === true ? 'public_membership_application' : null,
+          whatsappMarketingConsentAt: body.whatsappMarketingConsent === true ? new Date(nowMs).toISOString() : null,
+          status: 'Pending', createdAt: new Date(nowMs).toISOString(), updatedAt: new Date(nowMs).toISOString(),
         };
         tx.set(ref, record); tx.set(dedupeRef, { applicationDocId: ref.id, expiresAt: nowMs + 24 * 60 * 60 * 1000 });
         return { applicationId };

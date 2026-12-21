@@ -41,7 +41,7 @@ test('owner-only mutations go through authorized Netlify Function endpoints with
   assert.match(post, /method: 'POST'/);
   assert.match(post, /'Content-Type': 'application\/json'/);
   assert.match(post, /Authorization: 'Bearer ' \+ token/);
-  assert.match(post, /user\.getIdToken\(\)/);
+  assert.match(post, /user\.getIdToken\(options\.refresh === true\)/);
   assert.match(post, /err\.status = res\.status/);
   assert.match(post, /err\.minStartDate = data\.minStartDate/);
 

@@ -14,11 +14,37 @@ const {
   formatDisplayDate,
   buildMembershipPeriod,
 } = require('./membership');
+const { renderMessage, normalizePhone } = require('./whatsapp');
 
 const IDEMPOTENCY_RE = /^[A-Za-z0-9_-]{8,120}$/;
 const DOC_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const MEMBER_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const PAYMENT_METHODS = Object.freeze(['Cash', 'UPI', 'Card', 'Bank Transfer']);
+
+function communicationJobId(key) { return crypto.createHash('sha256').update(String(key)).digest('hex'); }
+function communicationScheduledAt(date, time, nowIso) {
+  return isValidDateOnly(date) ? `${date}T${/^([01]\d|2[0-3]):[0-5]\d$/.test(String(time || '')) ? time : '10:00'}:00+05:30` : nowIso;
+}
+async function queueMembershipCommunication(tx, { db, type, memberDocId, member, period, payment = null, nowIso, env = process.env }) {
+  if (member.whatsappConsent !== true) return null;
+  const key = `${type}:${period?.id || memberDocId}:${payment?.id || ''}`;
+  const id = communicationJobId(key);
+  const jobRef = db.collection('communicationJobs').doc(id);
+  const settingsRef = db.collection('communicationSettings').doc('main');
+  const [settingsSnap, gymSnap] = await Promise.all([tx.get(settingsRef), tx.get(db.collection('gymInfo').doc('main'))]);
+  const settings = settingsSnap?.exists ? settingsSnap.data() || {} : {};
+  const gym = gymSnap?.exists ? gymSnap.data() || {} : {};
+  if (settings.automations && settings.automations[type] === false) return null;
+  const mode = ['mock', 'manual', 'cloud'].includes(settings.mode) ? settings.mode : (env.NETLIFY_DEV === 'true' || env.NODE_ENV === 'development' ? 'mock' : 'manual');
+  const recipient = String(member.whatsapp || member.phone || '').replace(/\D/g, '');
+  if (!recipient) return null;
+  const params = [member.name || '', member.memberId || '', period?.planName || member.plan || '', period?.startDate || member.startDate || '', period?.expiryDate || member.expiryDate || '', String(period?.duration || ''), String(period?.amount || ''), String(period?.amountPaid || ''), String(Math.max(0, Number(period?.amount || 0) - Number(period?.amountPaid || 0))), payment?.receiptNo || '', payment?.date || '', payment?.method || ''];
+  const message = renderMessage(type, { name: member.name, memberId: member.memberId, planName: period?.planName || member.plan, startDate: period?.startDate || member.startDate, expiryDate: period?.expiryDate || member.expiryDate, duration: period?.duration || '', fee: period?.amount ?? member.totalFee, amount: payment?.amount || 0, amountPaid: period?.amountPaid ?? member.amountPaid, pendingBalance: Math.max(0, Number(period?.amount ?? member.totalFee ?? 0) - Number(period?.amountPaid ?? member.amountPaid ?? 0)), receiptNo: payment?.receiptNo || '', paymentDate: payment?.date || '', paymentMethod: payment?.method || '', gymPhone: gym.whatsapp || gym.phone || '', scheduled: Boolean(period?.startDate && period.startDate > new Date(nowIso).toISOString().slice(0, 10)) });
+  const job = { jobId: id, memberDocId, memberId: member.memberId || '', membershipPeriodId: period?.id || null, paymentId: payment?.id || null, type, purpose: 'utility', recipient, template: type, parameters: params, message, providerMode: mode, status: 'Queued', idempotencyKey: key, attemptCount: 0, nextRetryAt: null, providerMessageId: null, scheduledAt: type === 'welcome' && period?.startDate > new Date(nowIso).toISOString().slice(0, 10) ? communicationScheduledAt(period.startDate, settings.sendingTime, nowIso) : nowIso, createdAt: nowIso, updatedAt: nowIso };
+  const existing = await tx.get(jobRef);
+  if (!existing?.exists) tx.set(jobRef, job);
+  return id;
+}
 
 class MembershipError extends Error {
   constructor(statusCode, code, message, extra = {}) {
@@ -194,6 +220,10 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
     const whatsapp = cleanSingleLine(input.whatsapp || input.phone, 24);
     const whatsappConsent = input.whatsappConsent === true;
     const whatsappMarketingConsent = input.whatsappMarketingConsent === true;
+    const whatsappConsentSource = whatsappConsent ? (cleanSingleLine(input.whatsappConsentSource, 64) || 'owner_add_member') : null;
+    const whatsappConsentAt = whatsappConsent ? (input.whatsappConsentAt || new Date(currentMs()).toISOString()) : null;
+    const whatsappMarketingConsentSource = whatsappMarketingConsent ? (cleanSingleLine(input.whatsappMarketingConsentSource, 64) || 'owner_add_member') : null;
+    const whatsappMarketingConsentAt = whatsappMarketingConsent ? (input.whatsappMarketingConsentAt || new Date(currentMs()).toISOString()) : null;
     const gender = cleanSingleLine(input.gender || 'Other', 20) || 'Other';
     const dob = optionalDate(input.dob, 'Date of birth', 'dob');
     const dateToday = todayInIst(new Date(currentMs()));
@@ -306,8 +336,13 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         fatherName,
         phone,
         whatsapp,
+        whatsappNormalized: normalizePhone(whatsapp),
         whatsappConsent,
         whatsappMarketingConsent,
+        whatsappConsentSource,
+        whatsappConsentAt,
+        whatsappMarketingConsentSource,
+        whatsappMarketingConsentAt,
         emergency,
         gender,
         dob,
@@ -326,6 +361,9 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         createdAt: nowIso,
         updatedAt: nowIso,
       };
+
+      await queueMembershipCommunication(tx, { db, type: 'welcome', memberDocId: memberRef.id, member, period: { ...period, id: periodRef.id }, nowIso });
+      if (payment) await queueMembershipCommunication(tx, { db, type: 'payment_confirmation', memberDocId: memberRef.id, member, period: { ...period, id: periodRef.id }, payment: { ...payment, id: paymentDocRef.id }, nowIso });
 
       tx.set(indexRef, { memberDocId: memberRef.id, memberId, createdAt: nowIso });
       tx.set(memberRef, member);
@@ -499,6 +537,9 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         updatedMember.currentPeriodId = activePeriod.id;
       }
 
+      await queueMembershipCommunication(tx, { db, type: 'renewal_confirmation', memberDocId, member: updatedMember, period: { ...period, id: periodRef.id }, payment: payment ? { ...payment, id: paymentDocRef.id } : null, nowIso });
+      if (payment) await queueMembershipCommunication(tx, { db, type: 'payment_confirmation', memberDocId, member: updatedMember, period: { ...period, id: periodRef.id }, payment: { ...payment, id: paymentDocRef.id }, nowIso });
+
       tx.set(periodRef, period);
       if (payment) tx.set(paymentDocRef, payment);
       tx.set(memberRef, updatedMember);
@@ -666,6 +707,8 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         updatedAt: nowIso,
       };
 
+      if (payment) await queueMembershipCommunication(tx, { db, type: 'payment_confirmation', memberDocId, member: updatedMember, period: updatedPeriod ? { ...updatedPeriod, id: periodRef.id } : null, payment: { ...payment, id: paymentRef.id }, nowIso });
+
       tx.set(paymentRef, payment);
       if (updatedPeriod) tx.set(periodRef, updatedPeriod);
       tx.set(memberRef, updatedMember);
@@ -783,8 +826,12 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
       const member = {
         memberId,
         name,
-        fatherName: '',
         phone,
+        whatsapp: phone,
+        whatsappNormalized: normalizePhone(phone),
+        whatsappConsent: false,
+        whatsappMarketingConsent: false,
+        fatherName: '',
         emergency: '',
         gender: '',
         dob: '',
@@ -812,6 +859,9 @@ function createMembershipService({ db, now = () => Date.now(), randomHex = (n) =
         convertedMemberId: memberId,
         membershipPeriodId: periodRef.id,
       };
+
+      await queueMembershipCommunication(tx, { db, type: 'welcome', memberDocId: memberRef.id, member, period: { ...period, id: periodRef.id }, nowIso });
+      if (payment) await queueMembershipCommunication(tx, { db, type: 'payment_confirmation', memberDocId: memberRef.id, member, period: { ...period, id: periodRef.id }, payment: { ...payment, id: paymentDocRef.id }, nowIso });
 
       tx.set(indexRef, { memberDocId: memberRef.id, memberId, createdAt: nowIso });
       tx.set(memberRef, member);

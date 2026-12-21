@@ -240,6 +240,7 @@
             <label>Additional information (optional)<textarea name="notes" rows="3" maxlength="500"></textarea></label>
             <div id="applicationUpi" class="application-upi" hidden><p>Scan the gym's UPI QR and enter your payment details. Payment will remain pending until the owner verifies it.</p><img src="assets/images/payment/upi-qr.png" alt="IRONX gym UPI QR code" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><p hidden>The gym UPI QR has not been added yet. Select Pay at the gym or submit without payment.</p><div class="form-row"><label>Amount claimed paid (₹)<input name="claimedAmount" type="number" min="0" step="0.01"></label><label>UTR / transaction reference<input name="utr" maxlength="80"></label></div><label>Payment date<input name="paymentDate" type="date"></label></div>
             <label class="application-check"><input name="whatsappConsent" type="checkbox"> I agree to receive membership-related WhatsApp updates.</label>
+            <label class="application-check"><input name="whatsappMarketingConsent" type="checkbox"> I agree to receive optional promotional offers by WhatsApp. This choice is optional.</label>
             <label class="application-check"><input name="termsAccepted" type="checkbox" required> I accept the gym membership terms.</label>
             <label class="application-honeypot" aria-hidden="true">Leave blank<input name="website" tabindex="-1" autocomplete="off"></label>
             <p id="applicationMessage" class="form-message" role="status" hidden></p>

@@ -110,7 +110,7 @@ export function createFakeFirestore({ seed = {}, idPrefix = 'auto' } = {}) {
     };
   }
 
-  function makeQuery(colName, filters = [], limitCount = null) {
+  function makeQuery(colName, filters = [], limitCount = null, order = null) {
     return {
       __kind: 'query',
       where(field, op, value) {
@@ -118,13 +118,17 @@ export function createFakeFirestore({ seed = {}, idPrefix = 'auto' } = {}) {
         return makeQuery(colName, [...filters, [field, value]], limitCount);
       },
       limit(n) {
-        return makeQuery(colName, filters, n);
+        return makeQuery(colName, filters, n, order);
+      },
+      orderBy(field, direction = 'asc') {
+        return makeQuery(colName, filters, limitCount, { field, direction });
       },
       async get() {
         let entries = Array.from(collectionMap(colName).entries());
         for (const [field, value] of filters) {
           entries = entries.filter(([, data]) => data && data[field] === value);
         }
+        if (order) entries.sort((a, b) => String(a[1]?.[order.field] || '').localeCompare(String(b[1]?.[order.field] || '')) * (order.direction === 'desc' ? -1 : 1));
         if (limitCount !== null) entries = entries.slice(0, Math.max(0, Number(limitCount) || 0));
         return makeQuerySnapshot(entries.map(([id, data]) => [id, clone(data)]));
       },

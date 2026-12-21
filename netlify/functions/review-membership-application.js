@@ -50,7 +50,13 @@ function createHandler(options = {}) {
     const memberId = nextMemberIdFromMembers(members.docs);
     const verified = claim.paymentReport?.status === 'Verified' ? Number(claim.paymentReport.claimedAmount) || 0 : 0;
     const result = await createMembershipService({ db, now }).createMember({
-      memberId, name: claim.name, phone: claim.phone, whatsapp: claim.whatsapp || claim.phone, whatsappConsent: claim.whatsappConsent === true, email: claim.email || '',
+      memberId, name: claim.name, phone: claim.phone, whatsapp: claim.whatsapp || claim.phone,
+      whatsappConsent: claim.whatsappConsent === true, whatsappMarketingConsent: claim.whatsappMarketingConsent === true,
+      whatsappConsentSource: claim.whatsappConsent === true ? 'public_membership_application' : null,
+      whatsappConsentAt: claim.whatsappConsentAt || null,
+      whatsappMarketingConsentSource: claim.whatsappMarketingConsent === true ? 'public_membership_application' : null,
+      whatsappMarketingConsentAt: claim.whatsappMarketingConsentAt || null,
+      email: claim.email || '',
       joiningDate: claim.joiningDate, planId: claim.planId, startDate: claim.joiningDate,
       totalFee: Number(claim.planPrice) || 0, amountPaid: verified,
       paymentMethod: 'UPI', paymentDate: claim.paymentReport?.paymentDate || claim.joiningDate,

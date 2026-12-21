@@ -87,9 +87,16 @@ test('Firestore rules cover every collection with the intended owner/deny policy
 
   // Every allow statement is scoped to a known collection and no block was added
   // without updating this test's explicit policy table.
+  for (const col of ['messageLogs', 'communicationJobs', 'communicationUsage', 'communicationCampaigns', 'communicationTemplates', 'communicationWebhookEvents']) {
+    assert.ok(blocks.has(col), `missing rules for ${col}`);
+    assert.deepEqual(allowsIn(blocks.get(col)), [{ actions: ['read', 'write'], condition: 'false' }], col);
+  }
+  assert.deepEqual(allowsIn(blocks.get('communicationSettings')), [
+    { actions: ['read'], condition: 'isOwner()' }, { actions: ['write'], condition: 'false' },
+  ]);
   const known = new Set([
     ...ownerReadWrite, 'conversations', 'aiLogs', 'membershipPeriods',
-    'memberIdIndex', 'membershipOperationKeys', 'leadRateLimits', 'leadDedupe', 'membershipApplications', 'applicationDedupe', 'verifiedUtrIndex', 'communicationSettings', 'messageLogs', '{document=**}',
+    'memberIdIndex', 'membershipOperationKeys', 'leadRateLimits', 'leadDedupe', 'membershipApplications', 'applicationDedupe', 'verifiedUtrIndex', 'communicationSettings', 'messageLogs', 'communicationJobs', 'communicationUsage', 'communicationCampaigns', 'communicationTemplates', 'communicationWebhookEvents', '{document=**}',
   ]);
   for (const name of blocks.keys()) {
     assert.equal(known.has(name), true, `unexpected rules block: ${name}`);
@@ -180,9 +187,10 @@ test('function classification matches the implementation files', () => {
     .map((f) => f.replace(/\.js$/, ''))
     .sort();
 
-  const ownerOnly = ['convert-lead', 'create-member', 'record-payment', 'renew-membership', 'review-membership-application', 'send-whatsapp', 'update-member-id'];
+  const ownerOnly = ['communication-admin', 'convert-lead', 'create-member', 'record-payment', 'renew-membership', 'review-membership-application', 'send-whatsapp', 'update-member-id'];
   const publicFns = ['ai-chat', 'public-site-data', 'submit-public-lead', 'submit-membership-application'];
-  assert.deepEqual(files, [...ownerOnly, ...publicFns].sort());
+  const systemFns = ['process-communications', 'whatsapp-webhook'];
+  assert.deepEqual(files, [...ownerOnly, ...publicFns, ...systemFns].sort());
 
   for (const name of ownerOnly) {
     const src = read(`netlify/functions/${name}.js`);
@@ -190,6 +198,7 @@ test('function classification matches the implementation files', () => {
     // Wrappers must not parse or trust raw request bodies/claims themselves.
     assert.equal(/event\.body|JSON\.parse|request\.auth|claims\.owner/.test(src), false, name);
     if (name === 'send-whatsapp') assert.match(src, /whatsapp/);
+    else if (name === 'communication-admin') assert.match(src, /createCommunicationsService/);
     else assert.match(src, /createMembershipService/);
   }
   for (const name of publicFns) {
@@ -197,7 +206,9 @@ test('function classification matches the implementation files', () => {
     assert.equal(src.includes('createOwnerHandler'), false, `${name} must not be wired to the owner handler`);
   }
   assert.equal(/Public \(no auth\):\s+public-site-data, submit-public-lead, submit-membership-application, ai-chat/.test(toml), true);
-  assert.equal(/Owner-only \(Bearer\):\s+create-member, renew-membership, record-payment, convert-lead, review-membership-application, send-whatsapp, update-member-id/.test(toml), true);
+  assert.equal(/Owner-only \(Bearer\):\s+communication-admin, create-member, renew-membership, record-payment, convert-lead, review-membership-application, send-whatsapp, update-member-id/.test(toml), true);
+  assert.match(read('firestore.rules'), /match \/communicationJobs\/\{doc\} \{ allow read, write: if false; \}/);
+  assert.match(read('firestore.rules'), /match \/communicationSettings\/\{doc\} \{ allow read: if isOwner\(\); allow write: if false; \}/);
 });
 
 test('client assets never contain admin credentials or owner-claim assignment logic', () => {

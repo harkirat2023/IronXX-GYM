@@ -1164,6 +1164,7 @@ function init() {
       const body = Object.fromEntries(new FormData(applicationForm).entries());
       body.termsAccepted = applicationForm.elements.termsAccepted.checked;
       body.whatsappConsent = applicationForm.elements.whatsappConsent.checked;
+      body.whatsappMarketingConsent = applicationForm.elements.whatsappMarketingConsent.checked;
       body.claimedAmount = Number(body.claimedAmount) || 0;
       if (!body.planId) { message.textContent = 'Choose a current membership plan first.'; message.hidden = false; return; }
       submit.disabled = true; submit.textContent = 'Submitting…'; message.hidden = true;
@@ -1178,7 +1179,7 @@ function init() {
         applicationForm.elements.email.value = ''; applicationForm.elements.joiningDate.value = '';
         applicationForm.elements.claimedAmount.value = ''; applicationForm.elements.utr.value = '';
         applicationForm.elements.paymentDate.value = ''; applicationForm.elements.notes.value = '';
-        applicationForm.elements.termsAccepted.checked = false; applicationForm.elements.whatsappConsent.checked = false;
+        applicationForm.elements.termsAccepted.checked = false; applicationForm.elements.whatsappConsent.checked = false; applicationForm.elements.whatsappMarketingConsent.checked = false;
       } catch (err) { message.className = 'form-message form-message--error'; message.textContent = err.message || 'Could not submit. Please contact the gym.'; message.hidden = false; }
       finally { submit.disabled = false; submit.textContent = 'Submit Application'; }
     });

@@ -22,8 +22,15 @@ service cloud.firestore {
     match /membershipApplications/{doc} { allow read: if isOwner(); allow write: if false; }
     match /applicationDedupe/{doc} { allow read, write: if false; }
     match /verifiedUtrIndex/{doc} { allow read, write: if false; }
-    match /communicationSettings/{doc} { allow read, write: if isOwner(); }
-    match /messageLogs/{doc} { allow read: if isOwner(); allow write: if false; }
+    // WhatsApp settings, delivery records, templates, campaigns and queues are
+    // read/written through owner-authenticated Netlify Functions only.
+    match /communicationSettings/{doc} { allow read: if isOwner(); allow write: if false; }
+    match /messageLogs/{doc} { allow read, write: if false; }
+    match /communicationJobs/{doc} { allow read, write: if false; }
+    match /communicationUsage/{doc} { allow read, write: if false; }
+    match /communicationCampaigns/{doc} { allow read, write: if false; }
+    match /communicationTemplates/{doc} { allow read, write: if false; }
+    match /communicationWebhookEvents/{doc} { allow read, write: if false; }
     match /gymInfo/{doc} { allow read, write: if isOwner(); }
     match /siteContent/{doc} { allow read, write: if isOwner(); }
     match /staffAttendance/{doc} { allow read, write: if isOwner(); }
