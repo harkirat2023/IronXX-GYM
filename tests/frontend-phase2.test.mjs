@@ -85,8 +85,8 @@ test('membership creation, renewal history and detail views use the Phase 2 sche
   assert.match(app, /startDate <= baseExpiry/);
   assert.match(app, /min="\$\{esc\(minStart\)\}"/);
   assert.match(app, /computePaymentStatus\(p\.price, safePaid\)/);
-  assert.match(app, /Amount Due/);
-  assert.match(app, /Balance This Period/);
+  assert.match(app, /Renewal pending balance/);
+  assert.match(app, /rnPayFull/);
 });
 
 test('payments apply to the current period via the API and attendance stores memberDocId', () => {

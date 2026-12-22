@@ -20,6 +20,7 @@ const IDEMPOTENCY_RE = /^[A-Za-z0-9_-]{8,120}$/;
 const DOC_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const MEMBER_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const PAYMENT_METHODS = Object.freeze(['Cash', 'UPI', 'Card', 'Bank Transfer']);
+const communicationTransactionContext = new WeakMap();
 
 function communicationJobId(key) { return crypto.createHash('sha256').update(String(key)).digest('hex'); }
 function communicationScheduledAt(date, time, nowIso) {
@@ -30,19 +31,30 @@ async function queueMembershipCommunication(tx, { db, type, memberDocId, member,
   const key = `${type}:${period?.id || memberDocId}:${payment?.id || ''}`;
   const id = communicationJobId(key);
   const jobRef = db.collection('communicationJobs').doc(id);
-  const settingsRef = db.collection('communicationSettings').doc('main');
-  const [settingsSnap, gymSnap] = await Promise.all([tx.get(settingsRef), tx.get(db.collection('gymInfo').doc('main'))]);
-  const settings = settingsSnap?.exists ? settingsSnap.data() || {} : {};
-  const gym = gymSnap?.exists ? gymSnap.data() || {} : {};
+  let context = communicationTransactionContext.get(tx);
+  if (!context) {
+    const [settingsSnap, gymSnap] = await Promise.all([
+      tx.get(db.collection('communicationSettings').doc('main')),
+      tx.get(db.collection('gymInfo').doc('main')),
+    ]);
+    context = {
+      settings: settingsSnap?.exists ? settingsSnap.data() || {} : {},
+      gym: gymSnap?.exists ? gymSnap.data() || {} : {},
+    };
+    communicationTransactionContext.set(tx, context);
+  }
+  const { settings, gym } = context;
   if (settings.automations && settings.automations[type] === false) return null;
   const mode = ['mock', 'manual', 'cloud'].includes(settings.mode) ? settings.mode : (env.NETLIFY_DEV === 'true' || env.NODE_ENV === 'development' ? 'mock' : 'manual');
-  const recipient = String(member.whatsapp || member.phone || '').replace(/\D/g, '');
+  const recipient = normalizePhone(member.whatsapp || member.phone);
   if (!recipient) return null;
   const params = [member.name || '', member.memberId || '', period?.planName || member.plan || '', period?.startDate || member.startDate || '', period?.expiryDate || member.expiryDate || '', String(period?.duration || ''), String(period?.amount || ''), String(period?.amountPaid || ''), String(Math.max(0, Number(period?.amount || 0) - Number(period?.amountPaid || 0))), payment?.receiptNo || '', payment?.date || '', payment?.method || ''];
   const message = renderMessage(type, { name: member.name, memberId: member.memberId, planName: period?.planName || member.plan, startDate: period?.startDate || member.startDate, expiryDate: period?.expiryDate || member.expiryDate, duration: period?.duration || '', fee: period?.amount ?? member.totalFee, amount: payment?.amount || 0, amountPaid: period?.amountPaid ?? member.amountPaid, pendingBalance: Math.max(0, Number(period?.amount ?? member.totalFee ?? 0) - Number(period?.amountPaid ?? member.amountPaid ?? 0)), receiptNo: payment?.receiptNo || '', paymentDate: payment?.date || '', paymentMethod: payment?.method || '', gymPhone: gym.whatsapp || gym.phone || '', scheduled: Boolean(period?.startDate && period.startDate > new Date(nowIso).toISOString().slice(0, 10)) });
   const job = { jobId: id, memberDocId, memberId: member.memberId || '', membershipPeriodId: period?.id || null, paymentId: payment?.id || null, type, purpose: 'utility', recipient, template: type, parameters: params, message, providerMode: mode, status: 'Queued', idempotencyKey: key, attemptCount: 0, nextRetryAt: null, providerMessageId: null, scheduledAt: type === 'welcome' && period?.startDate > new Date(nowIso).toISOString().slice(0, 10) ? communicationScheduledAt(period.startDate, settings.sendingTime, nowIso) : nowIso, createdAt: nowIso, updatedAt: nowIso };
-  const existing = await tx.get(jobRef);
-  if (!existing?.exists) tx.set(jobRef, job);
+  // The parent membership operation is idempotent and creates a unique period
+  // ID. Avoid a read here so a second queued communication in the same
+  // Firestore transaction never performs a read after its first queued write.
+  tx.set(jobRef, job);
   return id;
 }
 

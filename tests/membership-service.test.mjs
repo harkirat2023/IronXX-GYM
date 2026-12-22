@@ -481,6 +481,20 @@ test('renewMembership appends a new period, keeps history intact and accumulates
   assert.deepEqual(periods.map((p) => p.planId).sort(), ['p30', 'p90']);
 });
 
+test('renewal queues confirmation messages in the same transaction without reading after writes', async () => {
+  const { db, service } = setup();
+  const created = await service.createMember(createInput({ idempotencyKey: 'create_wa_confirm_01', amountPaid: 0 }));
+  await db.collection('members').doc(created.memberDocId).update({ whatsappConsent: true, phone: '9876543210' });
+  const result = await service.renewMembership({
+    memberDocId: created.memberDocId, planId: 'p90', startDate: '2027-01-20', amountPaid: 500,
+    idempotencyKey: 'renew_wa_confirm_01',
+  });
+  assert.equal(result.period.paymentStatus, 'Partial');
+  const jobs = Object.values(db.dump().communicationJobs || {}).filter((job) => job.membershipPeriodId === result.periodId);
+  assert.equal(jobs.length, 2);
+  assert.deepEqual(new Set(jobs.map((job) => job.type)), new Set(['renewal_confirmation', 'payment_confirmation']));
+});
+
 test('renewMembership supports partial and zero payments, with pending balances carried forward', async () => {
   const { db, service } = setup();
   const created = await service.createMember(createInput({

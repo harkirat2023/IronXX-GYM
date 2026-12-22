@@ -1238,7 +1238,11 @@ async function renewMember(memberDocId) {
   const existingPeriods = periodsSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() })).filter((p) => p.lifecycleStatus !== 'Cancelled');
   const latestPeriod = existingPeriods.sort((a, b) => String(b.expiryDate || '').localeCompare(String(a.expiryDate || '')))[0] || null;
   const baseExpiry = latestPeriod?.expiryDate || m.expiryDate || '';
-  const currentStatus = deriveMemberStatus(m, todayStr);
+  const activeCurrentPeriod = existingPeriods.filter((p) => p.startDate <= todayStr && p.expiryDate >= todayStr)
+    .sort((a, b) => String(b.startDate || '').localeCompare(String(a.startDate || '')))[0] || null;
+  const currentStatus = m.inactive === true ? 'Inactive' : activeCurrentPeriod
+    ? deriveMemberStatus({ ...m, startDate: activeCurrentPeriod.startDate, expiryDate: activeCurrentPeriod.expiryDate }, todayStr)
+    : deriveMemberStatus(m, todayStr);
   const expiryValid = typeof baseExpiry === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(baseExpiry);
   const isCurrentActive = expiryValid && baseExpiry >= todayStr && currentStatus !== 'Inactive';
   const minStart = isCurrentActive ? addDaysIso(baseExpiry, 1) : '';
@@ -1249,67 +1253,47 @@ async function renewMember(memberDocId) {
     return `<option value="${esc(p.id)}" data-name="${esc(p.name || '')}" data-days="${esc(Number(p.days) || 0)}" data-price="${esc(Number(p.price) || 0)}"${p.id === defaultPlan.id ? ' selected' : ''}>${esc(text)}</option>`;
   }).join('');
   const idempotencyKey = randomKey();
+  const currentPeriod = existingPeriods.filter((p) => p.startDate <= todayStr && p.expiryDate >= todayStr)
+    .sort((a, b) => String(b.startDate || '').localeCompare(String(a.startDate || '')))[0] || null;
 
   showModal(`
-    <h3>Renew Membership – ${esc(m.name || 'Member')} <small>(${esc(m.memberId || '')})</small></h3>
-    <div class="member-summary">
-      <div><span>Current Status</span><strong>${statusBadge(currentStatus)}</strong></div>
-      <div><span>Current Plan</span><strong>${esc(m.plan || '—')}</strong></div>
-      <div><span>Current / Latest Scheduled Expiry</span><strong>${esc(fmtDate(baseExpiry) || '—')}</strong></div>
-      <div><span>Pending Balance</span><strong>${esc(money(m.pendingBalance))}</strong></div>
+    <h3 class="renew-dialog-title"><span aria-hidden="true">↻</span> Renew Membership</h3>
+    <p class="renew-member-caption">${esc(m.memberId || '')} · ${esc(m.name || 'Member')}</p>
+    <div class="renew-period-cards">
+      <article class="renew-period-card renew-period-card--current"><small>Current Membership</small><strong>${esc(currentPeriod?.planName || m.plan || 'No active plan')}</strong><span>Expires: ${esc(fmtDate(currentPeriod?.expiryDate || m.expiryDate) || '—')}</span><em>${esc(currentStatus)}</em></article>
+      <article class="renew-period-card renew-period-card--next"><small>New Membership</small><strong id="rnNextName">${esc(defaultPlan.name || 'Membership')}</strong><span>Starts: <b id="rnNextStart">${esc(fmtDate(defaultStart) || '—')}</b></span><em>Scheduled after current expiry</em></article>
     </div>
     <form id="renewForm" novalidate>
       <div class="form-group">
-        <label for="rnPlan">New Membership Plan</label>
+        <label for="rnPlan">Select renewal plan</label>
         <select id="rnPlan" name="planId" required>${planOptions}</select>
-        <span class="field-help">Duration and price are read from Membership Plans.</span>
+      </div>
+      <div class="renew-facts" id="rnSummary"></div>
+      <div class="form-group renew-start-control">
+        <label for="rnStart">Renewal start date</label>
+        <input id="rnStart" name="startDate" type="date" value="${esc(defaultStart)}"${minStart ? ` min="${esc(minStart)}"` : ''} required>
+        <span class="field-help">${isCurrentActive ? `Your current membership stays active through ${esc(fmtDate(baseExpiry))}; renewal begins the next day.` : 'Choose when the new membership begins.'}</span>
+      </div>
+      <div class="form-group">
+        <label for="rnPaid">Amount paid now (₹)</label>
+        <div class="renew-paid-control"><input id="rnPaid" name="amountPaid" type="number" min="0" step="0.01" value="${esc(Number(defaultPlan.price) || 0)}" required><button type="button" class="btn btn-outline" id="rnPayFull">Pay Full</button></div>
       </div>
       <div class="form-row">
-        <div class="form-group">
-          <label for="rnStart">Renewal Start Date</label>
-          <input id="rnStart" name="startDate" type="date" value="${esc(defaultStart)}"${minStart ? ` min="${esc(minStart)}"` : ''} required>
-          <span class="field-help">${isCurrentActive
-            ? `The latest membership period is valid through ${esc(fmtDate(baseExpiry))}. The new period can start on or after ${esc(fmtDate(minStart))} (default is the next day).`
-            : 'No active membership blocks this renewal. Choose the date the new period begins; today is the default.'}</span>
-        </div>
-        <div class="form-group">
-          <label for="rnExpiry">New Expiry Date (calculated, inclusive)</label>
-          <input id="rnExpiry" name="expiryDate" type="date" readonly tabindex="-1" aria-readonly="true">
-        </div>
+        <div class="form-group"><label for="rnMethod">Payment Method</label><select id="rnMethod" name="paymentMethod"><option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option></select></div>
+        <div class="form-group"><label for="rnPayDate">Payment Date</label><input id="rnPayDate" name="paymentDate" type="date" value="${esc(todayStr)}"></div>
       </div>
-      <div class="renew-summary" id="rnSummary"></div>
-      <div class="form-row">
-        <div class="form-group">
-          <label for="rnPaid">Amount Paid Now (₹)</label>
-          <input id="rnPaid" name="amountPaid" type="number" min="0" step="0.01" value="${esc(Number(defaultPlan.price) || 0)}" required>
-          <span class="field-help">Defaults to the full plan price. Enter a smaller amount (or 0) for a partial/pending payment.</span>
-        </div>
-        <div class="form-group">
-          <label for="rnMethod">Payment Method</label>
-          <select id="rnMethod" name="paymentMethod"><option>Cash</option><option>UPI</option><option>Card</option><option>Bank Transfer</option></select>
-        </div>
-      </div>
-      <div class="form-row">
-        <div class="form-group">
-          <label for="rnPayDate">Payment Date</label>
-          <input id="rnPayDate" name="paymentDate" type="date" value="${esc(todayStr)}">
-        </div>
-        <div class="form-group">
-          <label for="rnNotes">Payment Notes (optional)</label>
-          <input id="rnNotes" name="notes" maxlength="300" placeholder="e.g. Renewal by UPI">
-        </div>
-      </div>
+      <div class="renew-note">ⓘ Your current membership will remain unchanged. The new plan starts after it expires.</div>
       <p id="rnMsg" class="status-line" role="status" hidden></p>
       <div class="modal-actions">
-        <button type="submit" class="btn btn-gold" id="rnSubmit">Confirm Renewal</button>
         <button type="button" class="btn btn-outline" id="rnCancel">Cancel</button>
+        <button type="submit" class="btn btn-gold" id="rnSubmit">Confirm Renewal</button>
       </div>
+      <small class="renew-footnote">Payment status is recorded independently from membership status.</small>
     </form>`);
 
   const form = $('#renewForm');
   const planSel = $('#rnPlan');
   const startInput = $('#rnStart');
-  const expiryInput = $('#rnExpiry');
   const paidInput = $('#rnPaid');
   const summary = $('#rnSummary');
   const msg = $('#rnMsg');
@@ -1329,18 +1313,18 @@ async function renewMember(memberDocId) {
     if (!p) return;
     const startDate = String(startInput.value || '');
     const expiry = calculateExpiryDate(startDate, p.days);
-    if (expiryInput) expiryInput.value = expiry;
     const paid = Number(paidInput && paidInput.value != null ? paidInput.value : 0);
     const safePaid = Number.isFinite(paid) ? paid : 0;
     const pStatus = computePaymentStatus(p.price, safePaid);
     const balance = Math.max(0, Math.round((p.price - safePaid) * 100) / 100);
+    const nextStart = $('#rnNextStart'); const nextName = $('#rnNextName');
+    if (nextStart) nextStart.textContent = fmtDate(startDate) || '—';
+    if (nextName) nextName.textContent = p.name || 'Membership';
     if (summary) {
-      summary.innerHTML = `<div><span>Plan</span><strong>${esc(p.name)}</strong></div>
-        <div><span>Duration</span><strong>${esc(p.days)} days</strong></div>
-        <div><span>Start Date</span><strong>${esc(fmtDate(startDate) || '—')}</strong></div>
-        <div><span>Expiry Date</span><strong>${expiry ? esc(fmtDate(expiry)) : '—'}</strong></div>
-        <div><span>Amount Due</span><strong>${esc(money(p.price))}</strong></div>
-        <div><span>Balance This Period</span><strong>${esc(money(balance))} ${paymentStatusBadge(pStatus)}</strong></div>`;
+      summary.innerHTML = `<div><span>Duration</span><strong>${esc(p.days)} Days</strong></div>
+        <div><span>New Expiry</span><strong>${expiry ? esc(fmtDate(expiry)) : '—'}</strong></div>
+        <div><span>Plan Fee</span><strong class="renew-fee">${esc(money(p.price))}</strong></div>
+        <div class="renew-balance"><span>Renewal pending balance</span><strong>${esc(money(balance))}</strong><span>Payment status ${paymentStatusBadge(pStatus)}</span></div>`;
     }
   };
   planSel.addEventListener('change', () => {
@@ -1352,6 +1336,7 @@ async function renewMember(memberDocId) {
   startInput.addEventListener('input', () => { setMsg('', false); recalc(); });
   paidInput.addEventListener('input', () => { setMsg('', false); recalc(); });
   $('#rnCancel').addEventListener('click', closeModal);
+  $('#rnPayFull').addEventListener('click', () => { const p = selectedPlan(); if (p && paidInput) paidInput.value = String(p.price); recalc(); });
   recalc();
 
   form.addEventListener('submit', async (e) => {
@@ -2139,11 +2124,15 @@ async function renderPayments() {
     <div class="payment-stats"><div><span>Total Fees</span><strong>${esc(money(totalFees))}</strong></div><div><span>Total Received</span><strong class="stat-good">${esc(money(totalReceived))}</strong></div><div><span>Pending Balance</span><strong class="stat-bad">${esc(money(pending))}</strong></div><div><span>Pending Members</span><strong class="stat-warn">${dueMembers}</strong></div></div>
     <div class="payment-tabs"><button type="button" class="active" data-payment-tab="members">Member Payments</button><button type="button" data-payment-tab="history">Transaction History</button></div>
     <section id="memberPaymentsPanel"><div class="member-table-toolbar"><input type="search" id="paymentSearch" placeholder="Search member, ID or phone…" aria-label="Search member payments"><select id="paymentStatusFilter"><option value="">All payment statuses</option><option value="Pending">Pending</option><option value="Partial">Partially Paid</option><option value="Paid">Fully Paid</option></select><select id="paymentMethodFilter"><option value="">All methods</option>${['Cash','UPI','Card','Bank Transfer'].map((x) => `<option>${x}</option>`).join('')}</select></div>
-      <div class="card table-scroll"><table id="memberPaymentsTable"><thead><tr><th>Member ID</th><th>Name</th><th>Receipt</th><th>Plan Fee</th><th>Payment Status</th><th>Method</th><th>Payment Date</th><th>Current Plan</th><th>Renewed Plan</th><th>Actions</th></tr></thead><tbody>${members.length ? members.map((m) => {
-        const memberPays = payments.filter((p) => p.memberDocId === m.id || p.memberId === m.id || p.memberId === m.memberId);
-        const latest = memberPays[0]; const current = m.periods.find((p) => p.id === m.currentPeriodId) || m.periods.filter((p) => p.startDate <= today() && p.expiryDate >= today()).sort((a,b) => b.startDate.localeCompare(a.startDate))[0];
-        const renewal = m.periods.filter((p) => p.startDate > today()).sort((a,b) => a.startDate.localeCompare(b.startDate))[0];
-        return `<tr data-payment-status="${esc(m.paymentStatus)}" data-payment-method="${esc(latest?.method || '')}"><td>${esc(m.memberId || '—')}</td><td>${esc(m.name || 'Unnamed')}</td><td><button class="row-icon" type="button" data-receipt-for="${esc(latest?.id || '')}" ${latest ? '' : 'disabled'} aria-label="Open latest receipt">▤</button></td><td>${esc(money(m.total))}</td><td>${paymentStatusBadge(m.paymentStatus)}<small class="table-subline">Due: ${esc(money(m.pending))}</small></td><td>${esc(latest?.method || '—')}</td><td>${esc(latest ? fmtDate(latest.date) : '—')}</td><td>${esc(current?.planName || m.plan || '—')}</td><td>${renewal ? `<span class="stat-good">Yes</span><small class="table-subline">${esc(renewal.planName)} · ${esc(fmtDate(renewal.startDate))}</small>` : '—'}</td><td><button class="btn btn-sm btn-gold" type="button" data-pay-member="${esc(m.id)}">Record payment</button><button class="row-icon row-icon--gold" type="button" data-renew-member="${esc(m.id)}" title="Renew membership" aria-label="Renew membership">↻</button></td></tr>`;
+      <div class="card table-scroll"><table id="memberPaymentsTable"><thead><tr><th>Member ID</th><th>Name</th><th>Receipt</th><th>Plan Fee</th><th>Payment Status</th><th>Method</th><th>Payment Date</th><th>Membership Period</th><th>Renewal</th><th>Actions</th></tr></thead><tbody>${members.length ? members.flatMap((m) => {
+        const periods = m.periods.length ? m.periods : [{ id: '', planName: m.plan || 'Legacy balance', amount: m.total, amountPaid: m.paid, startDate: '', expiryDate: '', paymentStatus: m.paymentStatus }];
+        return periods.map((period) => {
+          const due = Math.max(0, (Number(period.amount) || 0) - (Number(period.amountPaid) || 0));
+          const periodPays = payments.filter((p) => p.periodId === period.id || (!period.id && (p.memberDocId === m.id || p.memberId === m.memberId)));
+          const latest = periodPays[0]; const paymentStatus = period.paymentStatus || computePaymentStatus(period.amount, period.amountPaid);
+          const isRenewal = Boolean(period.renewedFromPeriodId);
+          return `<tr data-payment-status="${esc(paymentStatus)}" data-payment-method="${esc(latest?.method || '')}"><td>${esc(m.memberId || '—')}</td><td>${esc(m.name || 'Unnamed')}</td><td><button class="row-icon" type="button" data-receipt-for="${esc(latest?.id || '')}" ${latest ? '' : 'disabled'} aria-label="Open latest receipt">▤</button></td><td>${esc(money(period.amount || 0))}<small class="table-subline">Paid: ${esc(money(period.amountPaid || 0))}</small></td><td>${paymentStatusBadge(paymentStatus)}<small class="table-subline">Due: ${esc(money(due))}</small></td><td>${esc(latest?.method || '—')}</td><td>${esc(latest ? fmtDate(latest.date) : '—')}</td><td>${esc(period.planName || 'Membership')}<small class="table-subline">${esc(fmtDate(period.startDate) || '—')} – ${esc(fmtDate(period.expiryDate) || '—')}</small></td><td>${isRenewal ? '<span class="stat-good">Yes</span>' : 'No'}</td><td>${due > 0 ? `<button class="btn btn-sm btn-outline" type="button" data-pay-period-member="${esc(m.id)}" data-pay-period="${esc(period.id)}">Manage Due</button>` : '<span class="stat-good">✓ Completed</span>'}</td></tr>`;
+        });
       }).join('') : '<tr><td colspan="10">No members found.</td></tr>'}</tbody></table></div></section>
     <section id="paymentHistoryPanel" hidden><div class="card table-scroll"><table id="transactionHistoryTable"><thead><tr><th>Date</th><th>Receipt</th><th>Member</th><th>Amount</th><th>Method</th><th>Applied To</th><th>Notes</th><th>Receipt</th></tr></thead><tbody>${payments.length ? payments.map((p) => `<tr><td>${esc(fmtDate(p.date))}</td><td>${esc(p.receiptNo || '—')}</td><td>${esc(p.memberName || '')}</td><td>${esc(money(p.amount))}</td><td>${esc(p.method || '')}</td><td>${esc(p.paymentType || 'Payment')}${p.planName ? ` · ${esc(p.planName)}` : ''}${p.expiryDate ? ` · valid to ${esc(fmtDate(p.expiryDate))}` : ''}</td><td>${esc(p.notes || '')}</td><td><button class="row-icon row-icon--gold" type="button" data-receipt-for="${esc(p.id)}" aria-label="Open receipt">▤</button></td></tr>`).join('') : '<tr><td colspan="8">No payments recorded yet. Pending members remain visible in Member Payments.</td></tr>'}</tbody></table></div></section>`;
   const addBtn = $('#addPayBtn');
@@ -2154,17 +2143,19 @@ async function renderPayments() {
   }));
   const filterPayments = () => { const q = ($('#paymentSearch')?.value || '').toLowerCase(); const status = $('#paymentStatusFilter')?.value || ''; const method = $('#paymentMethodFilter')?.value || ''; $$('#memberPaymentsTable tbody tr').forEach((row) => { row.hidden = !row.textContent.toLowerCase().includes(q) || (status && row.dataset.paymentStatus !== status) || (method && row.dataset.paymentMethod !== method); }); };
   $('#paymentSearch').addEventListener('input', filterPayments); $('#paymentStatusFilter').addEventListener('change', filterPayments); $('#paymentMethodFilter').addEventListener('change', filterPayments);
-  content().querySelectorAll('[data-pay-member]').forEach((button) => button.addEventListener('click', () => openPaymentForMember(button.dataset.payMember)));
+  content().querySelectorAll('[data-pay-period-member]').forEach((button) => button.addEventListener('click', () => openPaymentForMember(button.dataset.payPeriodMember, button.dataset.payPeriod)));
   content().querySelectorAll('[data-renew-member]').forEach((button) => button.addEventListener('click', () => renewMember(button.dataset.renewMember)));
   content().querySelectorAll('[data-receipt-for]').forEach((button) => button.addEventListener('click', () => { const p = payments.find((x) => x.id === button.dataset.receiptFor); if (p) printReceipt(receiptObject(p)); }));
 }
 
-async function openPaymentForMember(memberDocId) {
+async function openPaymentForMember(memberDocId, targetPeriodId = '') {
   const [memberSnap, periodsSnap] = await Promise.all([db.collection('members').doc(memberDocId).get(), db.collection('membershipPeriods').where('memberDocId', '==', memberDocId).get()]);
   if (!memberSnap.exists) { toast('Member not found.'); return; }
   const member = { id: memberSnap.id, ...memberSnap.data() };
   const periods = periodsSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((p) => p.lifecycleStatus !== 'Cancelled' && (Number(p.amount) || 0) > (Number(p.amountPaid) || 0));
-  const period = periods.find((p) => p.id === member.currentPeriodId) || periods.sort((a,b) => a.startDate.localeCompare(b.startDate))[0] || null;
+  const period = periods.find((p) => p.id === targetPeriodId)
+    || periods.find((p) => p.id === member.currentPeriodId)
+    || periods.sort((a,b) => a.startDate.localeCompare(b.startDate))[0] || null;
   const options = periods.map((p) => `<option value="${esc(p.id)}" data-balance="${esc(Math.max(0, Number(p.amount) - Number(p.amountPaid || 0)))}"${p.id === period?.id ? ' selected' : ''}>${esc(p.planName || 'Membership')} · ${esc(fmtDate(p.startDate))} — Due ${esc(money(Math.max(0, Number(p.amount) - Number(p.amountPaid || 0))))}</option>`).join('');
   paymentForm(`<option value="${esc(memberDocId)}" selected>${esc(member.name)} (${esc(member.memberId || '')})</option>`, { periodOptions: options, periodId: period?.id || '', amount: period ? Math.max(0, Number(period.amount) - Number(period.amountPaid || 0)) : Number(member.pendingBalance) || 0 });
 }
