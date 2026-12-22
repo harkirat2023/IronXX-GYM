@@ -12,7 +12,9 @@ service cloud.firestore {
     // ---- Owner-managed operational collections (dashboard reads/writes) ----
     match /members/{doc} { allow read, write: if isOwner(); }
     match /plans/{doc} { allow read, write: if isOwner(); }
-    match /payments/{doc} { allow read, write: if isOwner(); }
+    // Payments and audited discount/waiver records are written only by the
+    // owner-authenticated Netlify payment transaction endpoints.
+    match /payments/{doc} { allow read: if isOwner(); allow write: if false; }
     match /attendance/{doc} { allow read, write: if isOwner(); }
     match /expenses/{doc} { allow read, write: if isOwner(); }
     match /staff/{doc} { allow read, write: if isOwner(); }
@@ -43,6 +45,10 @@ service cloud.firestore {
 
     // ---- Membership history: written only by trusted Netlify Functions ----
     match /membershipPeriods/{doc} {
+      allow read: if isOwner();
+      allow write: if false;
+    }
+    match /membershipAdjustments/{doc} {
       allow read: if isOwner();
       allow write: if false;
     }

@@ -73,6 +73,7 @@ function createInput(overrides = {}) {
     memberId: 'M0100',
     name: 'Test Member',
     phone: '9876543210',
+    gender: 'Male',
     planId: 'p30',
     startDate: '2026-12-21',
     amountPaid: 1000,
@@ -126,7 +127,7 @@ test('createMember creates member, first period, payment, index and idempotency 
   const member = store.members[res.memberDocId];
   assert.equal(member.memberId, 'M0100');
   assert.equal(member.name, 'Test bMember/b'); // angle brackets stripped by sanitizer
-  assert.equal(member.phone, '9876543210');
+  assert.equal(member.phone, '+919876543210');
   assert.equal(member.plan, 'Monthly');
   assert.equal(member.planId, 'p30');
   assert.equal(member.startDate, '2026-12-21');
@@ -211,19 +212,18 @@ test('createMember with no payment records Pending period and no payment documen
   assert.deepEqual(store.membershipPeriods[res.periodId].paymentIds, []);
 });
 
-test('createMember supports partial payment, custom total fee, free plan and plan duration snapshots', async () => {
+test('createMember supports partial payment, plan-price snapshots, free plan and duration snapshots', async () => {
   const { db, service } = setup();
   const partial = await service.createMember(createInput({
     memberId: 'M0102',
     amountPaid: 300,
-    totalFee: 1200,
     idempotencyKey: 'create_key_0003',
   }));
   let store = db.dump();
-  assert.equal(store.members[partial.memberDocId].totalFee, 1200);
+  assert.equal(store.members[partial.memberDocId].totalFee, 1000);
   assert.equal(store.members[partial.memberDocId].amountPaid, 300);
-  assert.equal(store.members[partial.memberDocId].pendingBalance, 900);
-  assert.equal(store.membershipPeriods[partial.periodId].amount, 1200);
+  assert.equal(store.members[partial.memberDocId].pendingBalance, 700);
+  assert.equal(store.membershipPeriods[partial.periodId].amount, 1000);
   assert.equal(store.membershipPeriods[partial.periodId].amountPaid, 300);
   assert.equal(store.membershipPeriods[partial.periodId].paymentStatus, 'Partial');
   assert.equal(store.payments[partial.paymentId].amount, 300);
@@ -245,7 +245,7 @@ test('createMember supports partial payment, custom total fee, free plan and pla
   // Plan price/name changes do not rewrite existing period history.
   await db.collection('plans').doc('p30').set({ name: 'Monthly Plus', days: 30, price: 1500 });
   store = db.dump();
-  assert.equal(store.membershipPeriods[partial.periodId].amount, 1200);
+  assert.equal(store.membershipPeriods[partial.periodId].amount, 1000);
   assert.equal(store.membershipPeriods[partial.periodId].planName, 'Monthly');
   const beforeCount = db.count('membershipPeriods');
   const newest = await service.createMember(createInput({
@@ -283,7 +283,7 @@ test('createMember rejects invalid input and leaves the database untouched', asy
     [{ ...createInput(), memberId: 'M0100', totalFee: -1 }, 400, 'INVALID_AMOUNT'],
     [{ ...createInput(), memberId: 'M0100', totalFee: 10000001 }, 400, 'INVALID_AMOUNT'],
     [{ ...createInput(), memberId: 'M0100', amountPaid: -5 }, 400, 'INVALID_AMOUNT'],
-    [{ ...createInput(), memberId: 'M0100', totalFee: 500, amountPaid: 600 }, 400, 'PAID_EXCEEDS_TOTAL'],
+    [{ ...createInput(), memberId: 'M0100', totalFee: 500, amountPaid: 600 }, 409, 'PLAN_PRICE_CHANGED'],
     [{ ...createInput(), memberId: 'M0100', paymentMethod: 'Bitcoin' }, 400, 'INVALID_PAYMENT_METHOD'],
     [{ ...createInput(), memberId: 'M0100', idempotencyKey: 'short' }, 400, 'INVALID_IDEMPOTENCY_KEY'],
     [{ ...createInput(), memberId: 'M0100', idempotencyKey: 'bad key with spaces' }, 400, 'INVALID_IDEMPOTENCY_KEY'],
@@ -294,6 +294,15 @@ test('createMember rejects invalid input and leaves the database untouched', asy
       if (status === 400 && code !== 'INVALID_INPUT') assert.equal(typeof err.fields, 'object');
     });
   }
+  assert.deepEqual(db.dump(), before);
+});
+
+test('createMember normalizes +91 phone input and rejects invalid Indian mobile numbers', async () => {
+  const { db, service } = setup();
+  const created = await service.createMember(createInput({ phone: '+91 98765 43210', whatsapp: '+919876543210', idempotencyKey: 'phone_plus91_01' }));
+  assert.equal(db.dump().members[created.memberDocId].phone, '+919876543210');
+  const before = db.dump();
+  await expectError(service.createMember(createInput({ memberId: 'M0111', phone: '9876AB3210', idempotencyKey: 'phone_invalid_01' })), 400, 'INVALID_PHONE');
   assert.deepEqual(db.dump(), before);
 });
 
@@ -761,8 +770,19 @@ test('recordPayment applies an atomic payment to member totals and current perio
     amountPaid: 300, // period pending 700
   }));
 
+  // Omitting the target period is rejected once membership periods exist.
+  await expectError(service.recordPayment({
+    memberDocId: created.memberDocId,
+    amount: 700,
+    method: 'Cash',
+    date: '2026-12-22',
+    notes: 'Cleared balance',
+    idempotencyKey: 'pay_key_missing_period',
+  }), 400, 'PERIOD_REQUIRED');
+
   const res = await service.recordPayment({
     memberDocId: created.memberDocId,
+    periodId: created.periodId,
     amount: 700,
     method: 'Cash',
     date: '2026-12-22',
@@ -806,7 +826,7 @@ test('recordPayment applies an atomic payment to member totals and current perio
   // Overpayments are rejected instead of inflating received totals.
   const beforeOverpayment = db.dump();
   await expectError(service.recordPayment({
-    memberDocId: created.memberDocId, amount: 250, method: 'UPI', date: '2026-12-23',
+    memberDocId: created.memberDocId, periodId: created.periodId, amount: 250, method: 'UPI', date: '2026-12-23',
     notes: '', idempotencyKey: 'pay_key_0002',
   }), 400, 'PAYMENT_EXCEEDS_BALANCE');
   assert.deepEqual(db.dump(), beforeOverpayment);
@@ -873,6 +893,7 @@ test('recordPayment idempotent replay returns the stored receipt without double-
   }));
   const input = {
     memberDocId: created.memberDocId,
+    periodId: created.periodId,
     amount: 500,
     method: 'Card',
     date: '2026-12-21',

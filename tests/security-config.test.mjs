@@ -53,7 +53,7 @@ test('Firestore rules cover every collection with the intended owner/deny policy
   const blocks = parseRuleBlocks(rules);
 
   const ownerReadWrite = [
-    'members', 'plans', 'payments', 'attendance', 'expenses', 'staff', 'salaryPayments',
+    'members', 'plans', 'attendance', 'expenses', 'staff', 'salaryPayments',
     'leads', 'gymInfo', 'siteContent', 'staffAttendance', 'staffTasks', 'reminders',
   ];
   for (const col of ownerReadWrite) {
@@ -62,21 +62,17 @@ test('Firestore rules cover every collection with the intended owner/deny policy
     assert.deepEqual(allows, [{ actions: ['read', 'write'], condition: 'isOwner()' }], col);
   }
 
-  for (const col of ['conversations', 'aiLogs']) {
+  for (const col of ['conversations', 'aiLogs', 'payments', 'membershipPeriods', 'membershipAdjustments']) {
     assert.ok(blocks.has(col), `missing rules for ${col}`);
     assert.deepEqual(allowsIn(blocks.get(col)), [
       { actions: ['read'], condition: 'isOwner()' },
       { actions: ['write'], condition: 'false' },
     ], col);
   }
-
-  assert.ok(blocks.has('membershipPeriods'), 'missing rules for membershipPeriods');
-  assert.deepEqual(allowsIn(blocks.get('membershipPeriods')), [
-    { actions: ['read'], condition: 'isOwner()' },
-    { actions: ['write'], condition: 'false' },
-  ]);
-  // Only trusted backend code (Admin SDK) may write membership history.
+  // Only trusted backend code (Admin SDK) may write payment, adjustment and membership history.
+  assert.equal(/payments[\s\S]*allow\s+write\s*:\s*if\s+isOwner/.test(rules), false);
   assert.equal(/membershipPeriods[\s\S]*allow\s+write\s*:\s*if\s+isOwner/.test(rules), false);
+  assert.equal(/membershipAdjustments[\s\S]*allow\s+write\s*:\s*if\s+isOwner/.test(rules), false);
 
   for (const col of ['memberIdIndex', 'membershipOperationKeys', 'leadRateLimits', 'leadDedupe']) {
     assert.ok(blocks.has(col), `missing rules for ${col}`);
@@ -95,7 +91,7 @@ test('Firestore rules cover every collection with the intended owner/deny policy
     { actions: ['read'], condition: 'isOwner()' }, { actions: ['write'], condition: 'false' },
   ]);
   const known = new Set([
-    ...ownerReadWrite, 'conversations', 'aiLogs', 'membershipPeriods',
+    ...ownerReadWrite, 'conversations', 'aiLogs', 'payments', 'membershipPeriods', 'membershipAdjustments',
     'memberIdIndex', 'membershipOperationKeys', 'leadRateLimits', 'leadDedupe', 'membershipApplications', 'applicationDedupe', 'verifiedUtrIndex', 'communicationSettings', 'messageLogs', 'communicationJobs', 'communicationUsage', 'communicationCampaigns', 'communicationTemplates', 'communicationWebhookEvents', '{document=**}',
   ]);
   for (const name of blocks.keys()) {
@@ -187,7 +183,7 @@ test('function classification matches the implementation files', () => {
     .map((f) => f.replace(/\.js$/, ''))
     .sort();
 
-  const ownerOnly = ['communication-admin', 'convert-lead', 'create-member', 'record-payment', 'renew-membership', 'review-membership-application', 'send-whatsapp', 'update-member-id'];
+  const ownerOnly = ['communication-admin', 'convert-lead', 'create-member', 'record-adjustment', 'record-payment', 'renew-membership', 'review-membership-application', 'send-whatsapp', 'update-member-id'];
   const publicFns = ['ai-chat', 'public-site-data', 'submit-public-lead', 'submit-membership-application'];
   const systemFns = ['process-communications', 'whatsapp-webhook'];
   assert.deepEqual(files, [...ownerOnly, ...publicFns, ...systemFns].sort());
@@ -206,7 +202,7 @@ test('function classification matches the implementation files', () => {
     assert.equal(src.includes('createOwnerHandler'), false, `${name} must not be wired to the owner handler`);
   }
   assert.equal(/Public \(no auth\):\s+public-site-data, submit-public-lead, submit-membership-application, ai-chat/.test(toml), true);
-  assert.equal(/Owner-only \(Bearer\):\s+communication-admin, create-member, renew-membership, record-payment, convert-lead, review-membership-application, send-whatsapp, update-member-id/.test(toml), true);
+  assert.equal(/Owner-only \(Bearer\):\s+communication-admin, create-member, renew-membership, record-payment, record-adjustment, convert-lead, review-membership-application, send-whatsapp, update-member-id/.test(toml), true);
   assert.match(read('firestore.rules'), /match \/communicationJobs\/\{doc\} \{ allow read, write: if false; \}/);
   assert.match(read('firestore.rules'), /match \/communicationSettings\/\{doc\} \{ allow read: if isOwner\(\); allow write: if false; \}/);
 });

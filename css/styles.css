@@ -1,8 +1,8 @@
 :root{
-  --bg:#0b0b0d; --card:#18181b; --card2:#202024; --input:#151518;
-  --gold:#d4af37; --gold2:#f5c451; --gold-light:#ffe19a; --gold-dark:#a87920;
+  --bg:#0b0b0d; --card:#18181b; --card2:#202024; --elevated:#202024; --input:#151518;
+  --gold:#d4af37; --gold2:#f5c451; --gold-bright:#f5c451; --gold-light:#ffe19a; --gold-dark:#a87920;
   --grey:#71717a; --text:#f5f5f5; --muted:#a1a1aa;
-  --danger:#ef4444; --success:#22c55e; --info:#3b82f6; --purple:#a855f7;
+  --danger:#ef4444; --success:#22c55e; --warning:#f59e0b; --info:#3b82f6; --purple:#a855f7;
   --border:#303036;
 }
 *{box-sizing:border-box;margin:0;padding:0}
@@ -107,10 +107,11 @@ textarea{resize:vertical}
 .badge--gold{color:var(--gold);border-color:rgba(212,175,55,.5)}
 .badge--web{color:var(--info);border-color:rgba(52,152,219,.5)}
 /* Membership + payment status badges */
-.badge--active,.badge--paid{color:var(--success);border-color:rgba(46,204,113,.45);background:rgba(46,204,113,.08)}
-.badge--expiring-soon,.badge--partial{color:var(--gold);border-color:rgba(212,175,55,.55);background:rgba(212,175,55,.1)}
-.badge--expired,.badge--pending{color:var(--danger);border-color:rgba(231,76,60,.5);background:rgba(231,76,60,.08)}
-.badge--inactive{color:var(--muted);border-color:var(--border);background:rgba(136,136,136,.08)}
+.badge--active,.badge--paid{color:var(--success);border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.1)}
+.badge--expiring-soon,.badge--partial{color:var(--warning);border-color:rgba(245,158,11,.5);background:rgba(245,158,11,.1)}
+.badge--expired,.badge--pending{color:var(--danger);border-color:rgba(239,68,68,.5);background:rgba(239,68,68,.09)}
+.badge--upcoming{color:#60a5fa;border-color:rgba(59,130,246,.55);background:rgba(59,130,246,.12)}
+.badge--inactive{color:var(--muted);border-color:var(--border);background:rgba(161,161,170,.08)}
 /* Member summary panels used in member detail + renewal/lead-conversion modals */
 .member-summary,.renew-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:12px 0;padding:12px;background:var(--card2);border:1px solid var(--border);border-radius:8px}
 .member-name-cell{display:flex;align-items:center;gap:10px;min-width:150px}
@@ -148,7 +149,11 @@ textarea{resize:vertical}
 #toast.show{display:block}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;z-index:9998;padding:12px}
 .modal.hidden{display:none}
-.modal-content{background:var(--card);padding:24px;border-radius:12px;max-width:760px;width:95%;max-height:90vh;overflow:auto;position:relative}
+.modal-content{background:var(--card);border:1px solid var(--border);padding:24px;border-radius:12px;max-width:760px;width:95%;max-height:90vh;overflow:auto;position:relative}
+.modal-content--renewal{width:690px;max-width:calc(100vw - 24px);padding:20px 22px}
+.modal-content--due{width:780px;max-width:calc(100vw - 24px)}
+.modal-content--receipt{width:700px;max-width:calc(100vw - 24px)}
+.modal-content--wide{width:96%;max-width:1040px}
 .modal-close{position:absolute;top:10px;right:14px;background:none;border:none;color:var(--text);font-size:24px;cursor:pointer}
 .modal-content h3{padding-right:28px}
 .modal-content p{margin:5px 0;line-height:1.55}
@@ -274,9 +279,66 @@ img,video{height:auto}
 .table-pagination{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px;color:var(--muted);font-size:12px}.table-pagination>div{display:flex;align-items:center;gap:8px}.table-pagination .btn{width:auto}
 .membership-timeline{margin:16px 0;padding:15px;border:1px solid var(--border);border-radius:12px;background:#101012}.membership-timeline h4{margin:0 0 10px}.timeline-dates,.timeline-totals{display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:12px}.timeline-track{display:flex;gap:5px;margin:8px 0 12px;overflow-x:auto}.timeline-segment{display:grid;align-content:center;gap:3px;flex:1 0 115px;min-height:48px;padding:7px 10px;border-radius:8px;background:#323238;color:var(--text);text-align:center;font-size:12px}.timeline-segment strong{font-size:13px}.timeline-segment.is-current{background:var(--gold);color:#17130a}.timeline-segment.is-scheduled{background:#14783b;color:#fff}.timeline-totals{padding-top:10px;border-top:1px solid var(--border)}.timeline-totals span{display:grid;gap:4px}.timeline-totals strong{color:var(--text);font-size:15px}
 .renew-dialog-title{display:flex;align-items:center;gap:9px;margin:0;color:var(--text)}.renew-dialog-title>span{color:var(--gold-light)}.renew-member-caption{margin:6px 0 14px;color:var(--muted);font-size:13px}.renew-period-cards{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:15px}.renew-period-card{display:grid;gap:6px;padding:13px;border-radius:12px;background:#18181b;border:1px solid var(--border)}.renew-period-card small{font-size:11px;font-weight:700;text-transform:uppercase}.renew-period-card strong{font-size:18px}.renew-period-card span,.renew-period-card em{font-size:12px;color:var(--muted);font-style:normal}.renew-period-card em{color:var(--text)}.renew-period-card--current{background:#11271c;border-color:#163d27}.renew-period-card--current small,.renew-period-card--current em{color:#22c55e}.renew-period-card--next{background:#2b2415;border-color:#4b3918}.renew-period-card--next small,.renew-period-card--next em{color:var(--gold-light)}.renew-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:9px 0 12px}.renew-facts>div{display:grid;align-content:start;gap:6px;padding:10px;border-radius:9px;background:var(--card2)}.renew-facts>div>span{color:var(--muted);font-size:12px}.renew-facts>div>strong{font-size:14px}.renew-facts .renew-fee{color:var(--gold-light)}.renew-facts .renew-balance{grid-column:1/-1;grid-template-columns:1fr auto;align-items:center}.renew-balance>span:last-child{grid-column:1/-1}.renew-paid-control{display:flex;gap:8px}.renew-paid-control input{flex:1}.renew-paid-control button{width:auto;min-width:78px}.renew-note{margin:12px 0;padding:9px 0;color:#e8d17b;font-size:12px}.renew-footnote{display:block;margin-top:8px;color:var(--muted)}
+.modal--member .modal-content{width:min(860px,calc(100vw - 24px));max-height:92vh;padding:20px 22px}.member-dialog-title{margin:0;color:var(--text)}.member-dialog-title:before{content:'♙';color:var(--gold-light);margin-right:8px}.member-section-label{margin:10px 0 7px;color:var(--gold-light);font-size:12px}.member-compact-grid{gap:8px 12px}.member-compact-grid .form-group{margin-bottom:3px}.member-compact-grid label{font-size:12px}.member-compact-grid input,.member-compact-grid select{min-height:38px;height:38px}.member-fee-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:5px 0 10px}.member-fee-cards>div{display:grid;gap:5px;padding:10px;border-radius:9px;background:#292518}.member-fee-cards>div:nth-child(2){background:#12271d}.member-fee-cards>div:nth-child(3){background:#301b1c}.member-fee-cards span{color:var(--muted);font-size:12px}.member-fee-cards strong{color:var(--gold-light);font-size:15px}.member-fee-cards>div:nth-child(2) strong{color:#22c55e}.member-fee-cards>div:nth-child(3) strong{color:#ef6262}.member-fee-cards>div:nth-child(3) strong.settled{color:#22c55e}.member-payment-status{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px}.member-extra-details{margin:10px 0;padding:10px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}.member-extra-details summary{color:var(--gold-light);font-size:13px;cursor:pointer}.member-extra-details[open] summary{margin-bottom:9px}.member-form .modal-actions{position:sticky;bottom:-22px;z-index:2;margin:12px -22px -20px;padding:11px 22px;background:var(--card);border-top:1px solid var(--border)}.member-form .modal-actions .btn{flex:1}.member-form textarea{min-height:56px}.modal--payment .modal-content{width:min(700px,calc(100vw - 20px));padding:20px}
+.pay-member-caption{display:flex;align-items:center;gap:9px;margin:0 0 10px;padding:2px 0}.pay-member-caption>span:nth-child(2){display:grid;gap:3px;flex:1}.pay-member-caption small{color:var(--muted)}.pay-initials{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;background:#352c16;color:var(--gold-light);font-weight:700}.pay-period-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:8px 0 12px}.pay-period-cards>div{display:grid;gap:7px;padding:12px;border-radius:10px;background:#292518}.pay-period-cards>div:nth-child(2){background:#12271d}.pay-period-cards>div:nth-child(3){background:#301b1c}.pay-period-cards span{color:var(--muted);font-size:12px}.pay-period-cards strong{font-size:17px;color:var(--gold-light)}.pay-period-cards>div:nth-child(2) strong{color:#22c55e}.pay-period-cards>div:nth-child(3) strong{color:#ef6262}.pay-preview{display:grid;grid-template-columns:1fr auto;align-items:center;gap:5px 10px;margin:8px 0 12px;padding:12px;border-radius:9px;background:var(--card2)}.pay-preview>span:first-child{color:var(--muted);font-size:12px}.pay-preview>strong{color:#ef6262}.pay-preview>span:last-child{grid-column:1/-1}.payment-method-choice{display:flex;gap:22px;align-items:center}.payment-method-choice label{display:flex;align-items:center;gap:7px}.payment-method-choice input{width:auto;min-height:0;accent-color:var(--gold)}.modal--payment .modal-actions{position:sticky;bottom:-20px;z-index:2;margin:12px -20px -20px;padding:11px 20px;background:var(--card);border-top:1px solid var(--border)}.modal--payment .modal-actions .btn{flex:1}
 @media(max-width:800px){.member-stats,.payment-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:540px){.members-page-head,.payments-page-head{align-items:flex-start;flex-direction:column}.members-page-head .btn,.payments-page-head .btn{width:100%}.member-stats,.payment-stats{gap:7px}.member-stats button,.payment-stats>div{padding:10px}.member-stats strong,.payment-stats strong{font-size:18px}.member-table-toolbar>*{flex:1 1 100%!important}.payment-tabs{width:100%}.payment-tabs button{flex:1;padding:8px 6px;font-size:13px}}
+@media(max-width:620px){.modal--member .modal-content,.modal--payment .modal-content{width:calc(100vw - 12px);max-height:96vh;padding:15px 13px}.member-compact-grid{grid-template-columns:1fr 1fr;gap:7px}.member-fee-cards{gap:5px}.member-fee-cards>div,.pay-period-cards>div{padding:8px}.member-fee-cards span,.pay-period-cards span{font-size:10px}.member-fee-cards strong,.pay-period-cards strong{font-size:13px}.member-form .modal-actions{bottom:-15px;margin:10px -13px -15px;padding:9px 13px}.modal--payment .modal-actions{bottom:-15px;margin:10px -13px -15px;padding:9px 13px}.pay-period-info .pay-member-caption{gap:6px}.pay-preview{padding:9px}.member-form .form-group textarea{min-height:45px}}
+.owner-assistant{position:fixed;right:20px;bottom:18px;z-index:900}.owner-assistant-launch{display:flex;align-items:center;gap:8px;padding:12px 15px;border:1px solid #b9992d;border-radius:999px;background:linear-gradient(135deg,#f5c451,#d4af37);box-shadow:0 8px 30px #0008;color:#17130a;font-weight:800;cursor:pointer}.owner-assistant-panel{position:fixed;right:16px;bottom:16px;width:min(700px,calc(100vw - 24px));height:min(780px,calc(100vh - 28px));display:grid;grid-template-rows:auto minmax(0,1fr) auto;border:1px solid var(--gold);border-radius:15px;background:#111113;box-shadow:0 20px 60px #000b;overflow:hidden}.owner-assistant-panel[hidden]{display:none}.owner-assistant-panel>header{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;background:var(--gold);color:#17130a}.owner-assistant-panel>header>div{display:grid;gap:3px}.owner-assistant-panel>header small{font-size:11px;opacity:.75}.owner-assistant-panel>header button{border:0;background:transparent;color:#17130a;font-size:24px;cursor:pointer}.owner-assistant-messages{overflow:auto;padding:13px;display:flex;flex-direction:column;gap:9px}.owner-assistant-bubble{max-width:100%;padding:12px;border-radius:11px;background:#242427;color:var(--text);font-size:14px;line-height:1.5;white-space:pre-wrap}.owner-assistant-bubble.owner{align-self:flex-end;background:#3b321c}.owner-assistant-bubble.loading{color:var(--muted);font-style:italic}.owner-assistant-messages>small{color:var(--muted);margin-top:5px}.owner-assistant-suggestions{display:grid;gap:7px}.owner-assistant-suggestions button{display:flex;justify-content:space-between;align-items:center;gap:9px;padding:10px;border:1px solid #54461d;border-radius:9px;background:#18181b;color:var(--text);text-align:left;cursor:pointer}.owner-assistant-suggestions button:hover{border-color:var(--gold)}.owner-assistant-suggestions button span{color:var(--gold-light);font-size:20px}.owner-assistant-footer{padding:8px 12px 12px;border-top:1px solid var(--border)}.owner-assistant-clear{display:block;margin:0 0 6px auto;border:0;background:none;color:var(--muted);font-size:11px;cursor:pointer}.owner-assistant-footer form{display:flex;gap:8px}.owner-assistant-footer input{flex:1;min-width:0;border-radius:22px}.owner-assistant-footer form button{width:40px;min-width:40px;border:0;border-radius:10px;background:var(--gold);color:#17130a;font-size:18px;cursor:pointer}.owner-assistant-footer form button:disabled{opacity:.6;cursor:wait}
+@media(max-width:540px){.owner-assistant{right:10px;bottom:10px}.owner-assistant-panel{right:6px;bottom:6px;width:calc(100vw - 12px);height:calc(100vh - 12px);border-radius:12px}.owner-assistant-launch{padding:10px 13px}.owner-assistant-bubble{font-size:13px}.owner-assistant-suggestions button{padding:9px;font-size:12px}}
 .comm-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 14px}.comm-head h2{margin:0;color:var(--gold-light);font-size:24px}.comm-head h2 span{color:#22c55e}.comm-head p{margin:3px 0 0;color:var(--muted);font-size:13px}.comm-mode{padding:6px 12px;border-radius:999px;background:#17351f;color:#22c55e;font-size:12px;font-weight:700;text-transform:capitalize}.comm-mode--cloud{background:#3a2b14;color:#f59e0b}.comm-mode--manual{background:#202024;color:#e4e4e7}
 .comm-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-bottom:12px}.comm-kpis article{display:grid;gap:5px;padding:12px;background:#18181b;border:1px solid #303036;border-radius:12px}.comm-kpis span{color:var(--muted);font-size:12px}.comm-kpis strong{font-size:22px}.comm-kpis small{font-size:10px;color:var(--muted)}.is-good{color:#22c55e}.is-warn{color:#f59e0b}.is-bad{color:#ef4444}
 .comm-tabs{display:flex;gap:6px;overflow-x:auto;margin-bottom:11px;padding-bottom:2px}.comm-tabs button{flex:0 0 auto;min-height:38px;padding:8px 12px;border:1px solid transparent;border-radius:8px;background:#202024;color:var(--text);font-size:12px;font-weight:700;cursor:pointer}.comm-tabs button.active{background:var(--gold);color:#111}.comm-panel[hidden]{display:none}.comm-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px}.comm-card{min-width:0;margin:0 0 10px;padding:14px;background:#18181b;border:1px solid #303036;border-radius:12px}.comm-grid .comm-card{margin:0}.comm-card h3{margin:0 0 10px;color:var(--gold-light);font-size:15px}.comm-card>p{color:var(--muted);font-size:12px}.comm-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid #303036}.comm-toggle-row>div{display:grid;gap:3px}.comm-toggle-row strong{font-size:12px}.comm-toggle-row small{font-size:11px;color:var(--muted)}.comm-switch{width:34px;height:19px;border-radius:99px;background:#52525b;position:relative;flex:0 0 auto}.comm-switch:after{content:"";position:absolute;top:3px;left:3px;width:13px;height:13px;border-radius:50%;background:white}.comm-switch.on{background:var(--gold)}.comm-switch.on:after{left:18px;background:#111}.comm-wide{display:block;width:100%;max-width:none;margin:7px 0;text-align:left}.comm-control{display:flex;align-items:center;gap:8px;padding:7px 0;font-size:12px}.comm-control input{width:17px;height:17px;min-height:17px;accent-color:var(--gold)}.comm-recipient-list{max-height:230px;overflow:auto;padding:9px;margin:8px 0;border:1px solid #303036;border-radius:8px}.comm-recipient-list>strong{font-size:12px;color:var(--gold-light)}.comm-recipient{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid #303036;font-size:11px}.comm-recipient input{width:16px;height:16px;min-height:16px;accent-color:var(--gold)}.comm-preview{margin:10px 0;padding:11px;border:1px solid #5a4a1f;border-radius:9px;background:#131311;color:#e8e0c6;white-space:pre-wrap;font-size:12px}.diagnostic-row{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #303036;font-size:12px}.campaign-row{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid #303036;flex-wrap:wrap}.campaign-row>div{display:grid;gap:3px;flex:1;min-width:150px}.campaign-row small{color:var(--muted)}.campaign-row .badge{width:max-content}
 @media(max-width:700px){.comm-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.comm-grid{grid-template-columns:1fr}.comm-head{align-items:flex-start}.comm-tabs{margin-inline:-3px}.comm-card{padding:12px}.comm-card .table-scroll table{min-width:700px}}
+
+/* Canonical financial ledger, Manage Due and period receipt UI */
+.payment-ledger-note{margin:-4px 0 12px;padding:9px 12px;border:1px solid var(--border);border-left:3px solid var(--gold);border-radius:7px;background:var(--card);color:var(--muted);font-size:12px;line-height:1.5}
+.inline-id-form--always{display:flex;gap:4px;align-items:center;margin:0}
+.inline-id-form--always .inline-id-input{width:82px;min-width:66px;min-height:30px;margin:0;padding:5px 7px;font-size:12px;background:var(--input);border:1px solid var(--border)}
+.inline-id-form--always .row-icon{width:26px;height:26px;min-width:26px;min-height:26px;font-size:14px}
+.renew-financial-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 12px}
+.renew-financial-summary>div{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card2);font-size:12px}
+.renew-financial-summary>div>span:first-child{color:var(--muted)}
+.renew-financial-summary strong{font-size:13px;text-align:right}
+.renew-advanced{margin:8px 0 12px;border:1px solid var(--border);border-radius:9px;background:#141416}
+.renew-advanced summary{padding:10px 12px;color:var(--muted);font-size:13px;font-weight:600;cursor:pointer}
+.renew-advanced[open] summary{border-bottom:1px solid var(--border);color:var(--gold-light)}
+.renew-advanced>.form-group,.renew-advanced>.form-row{padding:0 12px;margin-top:10px}
+.renew-advanced>.form-group:last-child,.renew-advanced>.form-row:last-child{padding-bottom:10px;margin-bottom:0}
+.renew-financial-summary .badge{vertical-align:middle}
+.due-dialog-title{margin:0;color:var(--text)}
+.due-period-head{display:grid;gap:3px;padding:10px 12px;border:1px solid var(--border);border-radius:9px;background:var(--card2);margin:8px 0 10px}
+.due-period-head strong{font-size:14px;color:var(--gold-light)}
+.due-period-head span{color:var(--muted);font-size:12px}
+.due-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:10px 0 12px}
+.due-summary>div{display:grid;gap:4px;min-width:0;padding:9px 10px;border:1px solid var(--border);border-radius:9px;background:var(--card)}
+.due-summary>div>span{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.05em}
+.due-summary>div>strong{font-size:14px;overflow-wrap:anywhere}
+.due-actions-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+.due-card{padding:12px;border:1px solid var(--border);border-radius:10px;background:#141416;margin:0}
+.due-card h4{margin:0 0 10px;color:var(--gold-light)}
+.due-card .modal-actions{margin-top:8px}
+.due-card .modal-actions .btn{width:100%;min-width:0}
+.due-settled{padding:12px;border:1px solid #163d27;border-radius:10px;background:#11271c}
+.due-settled p{margin:0}
+.due-footer{margin-top:10px;justify-content:flex-end}
+.pay-period-info{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:0 0 12px}
+.pay-period-info>div{display:grid;gap:4px;min-width:0;padding:9px 10px;border:1px solid var(--border);border-radius:9px;background:var(--card2)}
+.pay-period-info>div>span{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.05em}
+.pay-period-info>div>strong{font-size:14px}
+.pay-period-empty{grid-column:1/-1;display:grid;gap:4px;padding:10px;border:1px dashed var(--border);border-radius:9px;color:var(--muted);font-size:13px}
+.pay-period-empty strong{color:var(--text)}
+#adjustmentAuditCard{border-left:3px solid var(--warning)}
+#memberPaymentsTable{min-width:1180px}
+#transactionHistoryTable{min-width:1120px}
+#adjustmentAuditTable{min-width:900px}
+@media(max-width:820px){
+  .due-actions-grid{grid-template-columns:1fr}
+  .due-summary,.pay-period-info{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .modal-content--renewal,.modal-content--due,.modal-content--receipt{width:calc(100% - 8px);max-width:calc(100% - 8px)}
+}
+@media(max-width:540px){
+  .renew-financial-summary{grid-template-columns:1fr}
+  .renew-period-cards{grid-template-columns:1fr}
+  .renew-facts{grid-template-columns:1fr}
+}

@@ -82,12 +82,13 @@ function fakeOpenAI(reply = 'Hello from IRONX!', { onCall } = {}) {
   return { client, calls };
 }
 
-function makeHandler({ db, openai, getDb, getOpenAI, getFieldValue, rateLimit } = {}) {
+function makeHandler({ db, openai, getDb, getOpenAI, getFieldValue, getAuth, rateLimit } = {}) {
   const fakeDb = db || createFakeFirestore();
   const fakeAi = openai || fakeOpenAI();
   const handler = aiChat.createHandler({
     getDb: getDb || (() => fakeDb),
     getOpenAI: getOpenAI || (() => fakeAi.client),
+    ...(getAuth ? { getAuth } : {}),
     getFieldValue: getFieldValue || fakeFieldValue,
     now: () => clock,
     ...(rateLimit ? { rateLimit } : {}),
@@ -112,7 +113,7 @@ test('CORS and HTTP methods: preflight, same-origin, configured origin and rejec
   assert.equal(res.body, '');
   assert.equal(res.headers['Access-Control-Allow-Origin'], ORIGIN);
   assert.equal(res.headers['Access-Control-Allow-Methods'], 'POST, OPTIONS');
-  assert.equal(res.headers['Access-Control-Allow-Headers'], 'Content-Type');
+  assert.equal(res.headers['Access-Control-Allow-Headers'], 'Content-Type, Authorization');
 
   res = await handler(makeEvent({ method: 'OPTIONS', headers: { origin: 'https://evil.example' } }));
   assert.equal(res.statusCode, 403);
@@ -331,7 +332,7 @@ test('successful chat creates a conversation, calls OpenAI with verified gym inf
   const call = ai.calls[0];
   assert.equal(call.model, 'gpt-test-model');
   assert.equal(call.temperature, 0.4);
-  assert.equal(call.max_tokens, 300);
+  assert.equal(call.max_tokens, 400);
   assert.equal(call.messages[0].role, 'system');
   assert.match(call.messages[0].content, /IRONX FITNESS CLUB/);
   assert.match(call.messages[0].content, /5 AM - 10 PM/);
@@ -550,4 +551,30 @@ test('empty AI replies and conversation write failures return a sanitized 500', 
   assert.equal(res.statusCode, 500);
   assert.equal(res.body.includes('secret'), false);
   assert.deepEqual(logs.error, ['ai-chat failed: Error']);
+});
+
+test('owner assistant verifies a Firebase owner claim and retrieves only question-specific private facts', async () => {
+  const db = createFakeFirestore({ seed: {
+    members: { m1: { name: 'Asha Singh', memberId: 'M0001', phone: '9876543210' } },
+    membershipPeriods: { p1: { memberDocId: 'm1', memberId: 'M0001', planName: 'Monthly', amount: 1500, amountPaid: 500, paymentStatus: 'Partial', lifecycleStatus: 'Current', expiryDate: '2027-01-20' } },
+  } });
+  const ai = fakeOpenAI('Asha Singh owes ₹1,000.');
+  const token = 'owner-token-long-enough.signature.payload';
+  const { handler } = makeHandler({ db, openai: ai, getAuth: () => ({ verifyIdToken: async (actual, checkRevoked) => { assert.equal(actual, token); assert.equal(checkRevoked, true); return { uid: 'owner-1', owner: true }; } }) });
+  const res = await handler(makeEvent({ headers: { authorization: `Bearer ${token}` }, body: { mode: 'owner', message: 'Who has pending payments?' } }));
+  assert.equal(res.statusCode, 200);
+  assert.equal(parse(res).mode, 'owner');
+  const prompt = ai.calls[0].messages[0].content;
+  assert.match(prompt, /Asha Singh/);
+  assert.match(prompt, /getPendingPayments/);
+  assert.doesNotMatch(prompt, /9876543210/);
+});
+
+test('owner assistant rejects missing owner claims before calling OpenAI', async () => {
+  const ai = fakeOpenAI('This must not be used.');
+  const token = 'owner-token-long-enough.signature.payload';
+  const { handler } = makeHandler({ openai: ai, getAuth: () => ({ verifyIdToken: async () => ({ uid: 'ordinary-user', owner: 'true' }) }) });
+  const res = await handler(makeEvent({ headers: { authorization: `Bearer ${token}` }, body: { mode: 'owner', message: 'What is net income?' } }));
+  assert.equal(res.statusCode, 403);
+  assert.equal(ai.calls.length, 0);
 });

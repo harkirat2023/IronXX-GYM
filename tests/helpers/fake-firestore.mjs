@@ -110,12 +110,44 @@ export function createFakeFirestore({ seed = {}, idPrefix = 'auto' } = {}) {
     };
   }
 
+  function queryEntries(colName, filters = [], limitCount = null, order = null, overlay = null) {
+    const entriesMap = new Map();
+    for (const [id, data] of collectionMap(colName).entries()) entriesMap.set(id, clone(data));
+    if (overlay) {
+      for (const [path, entry] of overlay.entries()) {
+        if (entry.colName !== colName) continue;
+        if (entry.op === 'delete') entriesMap.delete(entry.id);
+        else if (entry.merge && entriesMap.has(entry.id)) entriesMap.set(entry.id, { ...entriesMap.get(entry.id), ...clone(entry.data) });
+        else entriesMap.set(entry.id, clone(entry.data));
+      }
+    }
+    let entries = Array.from(entriesMap.entries());
+    for (const [field, op, value] of filters) {
+      entries = entries.filter(([, data]) => {
+        if (!data) return false;
+        const actual = data[field];
+        if (op === '==') return actual === value;
+        if (op === '>=') return actual >= value;
+        if (op === '<=') return actual <= value;
+        if (op === '>') return actual > value;
+        return actual < value;
+      });
+    }
+    if (order) entries.sort((a, b) => String(a[1]?.[order.field] || '').localeCompare(String(b[1]?.[order.field] || '')) * (order.direction === 'desc' ? -1 : 1));
+    if (limitCount !== null) entries = entries.slice(0, Math.max(0, Number(limitCount) || 0));
+    return entries.map(([id, data]) => [id, clone(data)]);
+  }
+
   function makeQuery(colName, filters = [], limitCount = null, order = null) {
     return {
       __kind: 'query',
+      collectionName: colName,
+      filters,
+      limitCount,
+      order,
       where(field, op, value) {
-        if (op !== '==') throw new Error(`Fake Firestore only supports == (got ${op}).`);
-        return makeQuery(colName, [...filters, [field, value]], limitCount);
+        if (!['==', '>=', '<=', '>', '<'].includes(op)) throw new Error(`Unsupported fake Firestore operator (got ${op}).`);
+        return makeQuery(colName, [...filters, [field, op, value]], limitCount, order);
       },
       limit(n) {
         return makeQuery(colName, filters, n, order);
@@ -124,13 +156,7 @@ export function createFakeFirestore({ seed = {}, idPrefix = 'auto' } = {}) {
         return makeQuery(colName, filters, limitCount, { field, direction });
       },
       async get() {
-        let entries = Array.from(collectionMap(colName).entries());
-        for (const [field, value] of filters) {
-          entries = entries.filter(([, data]) => data && data[field] === value);
-        }
-        if (order) entries.sort((a, b) => String(a[1]?.[order.field] || '').localeCompare(String(b[1]?.[order.field] || '')) * (order.direction === 'desc' ? -1 : 1));
-        if (limitCount !== null) entries = entries.slice(0, Math.max(0, Number(limitCount) || 0));
-        return makeQuerySnapshot(entries.map(([id, data]) => [id, clone(data)]));
+        return makeQuerySnapshot(queryEntries(colName, filters, limitCount, order));
       },
     };
   }
@@ -158,6 +184,11 @@ export function createFakeFirestore({ seed = {}, idPrefix = 'auto' } = {}) {
     const pending = new Map(); // path -> { op, data, merge, colName, id }
     const tx = {
       async get(ref) {
+        if (ref && ref.__kind === 'query') {
+          // Firestore allows query reads inside transactions as long as they
+          // happen before the first write. Reflect any staged state too.
+          return makeQuerySnapshot(queryEntries(ref.collectionName, ref.filters, ref.limitCount, ref.order, pending));
+        }
         if (!ref || ref.__kind !== 'doc') throw new Error('Transaction get requires a document reference.');
         const key = `${ref.collectionName}/${ref.id}`;
         const staged = pending.get(key);

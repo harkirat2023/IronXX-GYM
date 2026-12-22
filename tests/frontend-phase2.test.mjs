@@ -71,31 +71,47 @@ test('membership creation, renewal history and detail views use the Phase 2 sche
   assert.match(app, /authorizedPost\('\/api\/create-member', \{/);
   assert.match(app, /calculateExpiryDate\(startDate, Number\(opt\.dataset\.days\) \|\| 0\)/);
 
-  // Member detail loads period history and displays live status and days remaining.
-  assert.match(app, /db\.collection\('membershipPeriods'\)\.where\('memberDocId', '==', id\)\.get\(\)/);
+  // Member detail reads canonical period history from the shared ledger.
+  assert.match(app, /const \[ledger, attSnap\] = await Promise\.all\(\[loadLedger\(\), db\.collection\('attendance'\)\.get\(\)\]\)/);
+  assert.match(app, /const periods = periodsForMember\(ledger, id\)/);
   assert.match(app, /Membership History/);
   assert.match(app, /Payment History/);
   assert.match(app, /daysRemaining\(/);
-  assert.match(app, /deriveMemberStatus\(/);
+  assert.match(app, /m\.finance\.membershipStatus/);
   assert.match(app, /renewMember\(/);
 
-  // Renewal uses the API and respects the minimum start date.
+  // Renewal uses the API, canonical constraints and the compact renewal modal.
   assert.match(app, /authorizedPost\('\/api\/renew-membership', \{/);
-  assert.match(app, /const minStart = isCurrentActive \? addDaysIso\(baseExpiry, 1\) : ''/);
-  assert.match(app, /startDate <= baseExpiry/);
+  assert.match(app, /Finance\.getRenewalConstraints\(\{ member: m, periods: existingPeriods, today: todayStr \}\)/);
+  assert.match(app, /const minStart = constraints\.minStartDate/);
+  assert.match(app, /Finance\.validateRenewalStart\(\{ startDate, durationDays: p\.days, member: m, periods: existingPeriods, today: todayStr \}\)/);
   assert.match(app, /min="\$\{esc\(minStart\)\}"/);
-  assert.match(app, /computePaymentStatus\(p\.price, safePaid\)/);
-  assert.match(app, /Renewal pending balance/);
-  assert.match(app, /rnPayFull/);
+  assert.match(app, /Finance\.computePaymentStatus\(p\.price, safePaid\)/);
+  assert.match(app, /Existing Outstanding/);
+  assert.match(app, /Combined Outstanding/);
+  assert.match(app, /id="rnPaid" name="amountPaid" type="number" min="0" step="0\.01" value="0"/);
+  assert.match(app, /id="rnMethodGroup" hidden/);
+  assert.match(app, /id="rnPayFull"/);
+  assert.match(app, /id="rnSubmit">Confirm Renewal/);
+  assert.match(app, /size: 'renewal'/);
+  assert.match(app, /receipts are generated only after the period is fully settled/);
 });
 
-test('payments apply to the current period via the API and attendance stores memberDocId', () => {
+test('payments apply to the exact period via the API, save only, and attendance stores memberDocId', () => {
   assert.match(app, /authorizedPost\('\/api\/record-payment', \{/);
+  assert.match(app, /authorizedPost\('\/api\/record-adjustment', \{/);
   assert.match(app, /memberDocId,/);
-  assert.match(app, /const receipt = \{ \.\.\.\(res\.payment \|\| \{\}\), receiptNo: res\.receiptNo, member: res\.member \|\| \{\}, period: res\.period \|\| null \}/);
-  assert.match(app, /printReceipt\(receipt\)/);
-  assert.match(app, /data-payment-tab="history"/);
   assert.match(app, /periodId,/);
+  assert.equal(app.includes('printReceipt('), false, 'payments must never auto-generate or print receipts');
+  assert.match(app, /Payment saved\. No receipt was generated automatically\./);
+  assert.match(app, /No receipt is generated or downloaded automatically/);
+  assert.match(app, /data-payment-tab="history"/);
+  assert.match(app, /id="memberPaymentsTable"><thead><tr><th>Member ID<\/th><th>Name<\/th><th>Receipt<\/th><th>Amount<\/th><th>Payment Status<\/th><th>Method<\/th><th>Payment Date<\/th><th>Current Plan<\/th><th>Renewed Plan<\/th><th>Actions<\/th><\/tr><\/thead>/);
+  assert.match(app, /id="transactionHistoryTable"><thead><tr><th>Transaction ID<\/th><th>Member ID<\/th><th>Member name<\/th><th>Membership period<\/th><th>Plan snapshot<\/th><th>Amount<\/th><th>Payment method<\/th><th>Payment date<\/th><th>Transaction type<\/th><th>Reference\/notes<\/th><\/tr><\/thead>/);
+  assert.match(app, /Discount &amp; Waiver Audit/);
+  assert.match(app, /function renderManageDueModal/);
+  assert.match(app, /id="duePaySubmit">Save Payment/);
+  assert.match(app, /id="dueAdjSubmit">Apply Adjustment/);
 
   // Legacy payments/attendance records match by either document ID or business Member ID.
   assert.match(app, /p\.memberDocId === id \|\| p\.memberId === id \|\| \(m\.memberId && p\.memberId === m\.memberId\)/);
@@ -114,17 +130,20 @@ test('dates use Asia/Kolkata and live status helpers from the shared membership 
   assert.equal(derivedToday.length, 0);
 });
 
-test('reports, exports and backups include Phase 2 collections and status-aware filters', () => {
-  assert.match(app, /const active = memberStatuses\.filter\(\(s\) => s === 'Active' \|\| s === 'Expiring Soon'\)\.length/);
-  assert.match(app, /const alerts = members\s+\.filter\(\(m\) => m\.inactive !== true && m\.expiryDate && m\.expiryDate >= todayStr && m\.expiryDate <= in7\)/);
-  for (const col of ['members', 'membershipPeriods', 'plans', 'payments', 'attendance', 'leads', 'expenses', 'staff', 'salaryPayments', 'gymInfo', 'siteContent', 'staffAttendance', 'staffTasks', 'reminders', 'membershipApplications', 'communicationSettings', 'messageLogs']) {
+test('reports, exports and backups include Phase 2 collections and canonical ledger filters', () => {
+  assert.match(app, /const active = liveMembers\.filter\(\(m\) => \['Active', 'Expiring Soon'\]\.includes\(m\.finance\.membershipStatus\)\)\.length/);
+  assert.match(app, /const expiredMembers = liveMembers\.filter\(\(m\) => m\.finance\.membershipStatus === 'Expired'\)/);
+  assert.match(app, /async function exportPending\(\)/);
+  assert.match(app, /const ledger = await loadLedger\(\);/);
+  assert.match(app, /Finance\.isPaymentRevenue\(p\)/);
+  for (const col of ['members', 'membershipPeriods', 'plans', 'payments', 'membershipAdjustments', 'attendance', 'leads', 'expenses', 'staff', 'salaryPayments', 'gymInfo', 'siteContent', 'staffAttendance', 'staffTasks', 'reminders', 'membershipApplications', 'communicationSettings', 'messageLogs']) {
     assert.match(app, new RegExp(`backupJSON[\\s\\S]*'${col}'`), `backupJSON should export ${col}`);
   }
-  assert.match(app, /deriveMemberStatus\(m, today\(\)\) === 'Expired'/);
+  assert.match(app, /Finance\.isInactiveMember\(m\)/);
 });
 
 test('styles define status, payment and summary classes used by the dashboard', () => {
-  for (const cls of ['.badge--active', '.badge--expiring-soon', '.badge--expired', '.badge--inactive', '.badge--paid', '.badge--partial', '.badge--pending', '.member-summary', '.renew-summary', '.table-scroll', '.modal-actions']) {
+  for (const cls of ['.badge--active', '.badge--expiring-soon', '.badge--expired', '.badge--upcoming', '.badge--inactive', '.badge--paid', '.badge--partial', '.badge--pending', '.member-summary', '.renew-summary', '.table-scroll', '.modal-actions']) {
     assert.equal(css.includes(cls), true, `missing CSS class ${cls}`);
   }
 });
@@ -141,7 +160,7 @@ test('dashboard uses initials avatars, has no member upload path, and offers loc
 test('dashboard renders eight data-backed KPI actions, real payment trend, alerts and quick actions', () => {
   assert.match(app, /dashboard-kpis/);
   assert.match(app, /Monthly Collection Trend/);
-  assert.match(app, /payArr\.filter\(\(p\) => String\(p\.date \|\| ''\)\.startsWith\(m\)\)/);
+  assert.match(app, /payArr\.filter\(\(p\) => Finance\.isPaymentRevenue\(p\) && String\(p\.date \|\| ''\)\.startsWith\(m\)\)/);
   assert.match(app, /data-dash-view="payments"/);
   assert.match(app, /dashAddMember/);
   assert.match(app, /dashPay/);
