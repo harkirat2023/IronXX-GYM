@@ -1,0 +1,28 @@
+{
+  "name": "gym",
+  "version": "1.0.0",
+  "description": "Static HTML, CSS and vanilla JavaScript website and owner dashboard for IRONX FITNESS CLUB, using Firebase Authentication, Cloud Firestore and Netlify Functions. Core functionality does not use Firebase Storage.",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/harkirat2023/IronXX-GYM.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/harkirat2023/IronXX-GYM/issues"
+  },
+  "homepage": "https://github.com/harkirat2023/IronXX-GYM#readme",
+  "dependencies": {
+    "firebase-admin": "^14.7.0",
+    "openai": "^7.80.0"
+  }
+}
