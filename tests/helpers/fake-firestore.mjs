@@ -178,74 +178,80 @@ export function createFakeFirestore({ seed = {}, idPrefix = 'auto' } = {}) {
     };
   }
 
+  let txChain = Promise.resolve();
   async function runTransaction(fn) {
     if (typeof fn !== 'function') throw new Error('runTransaction requires a callback.');
-    stats.transactions += 1;
-    const pending = new Map(); // path -> { op, data, merge, colName, id }
-    const tx = {
-      async get(ref) {
-        if (ref && ref.__kind === 'query') {
-          // Firestore allows query reads inside transactions as long as they
-          // happen before the first write. Reflect any staged state too.
-          return makeQuerySnapshot(queryEntries(ref.collectionName, ref.filters, ref.limitCount, ref.order, pending));
-        }
-        if (!ref || ref.__kind !== 'doc') throw new Error('Transaction get requires a document reference.');
-        const key = `${ref.collectionName}/${ref.id}`;
-        const staged = pending.get(key);
-        if (staged) {
-          if (staged.op === 'delete') return makeSnapshot(ref.id, undefined);
-          const existing = getData(ref.collectionName, ref.id);
-          const data = staged.merge && existing !== undefined ? { ...existing, ...staged.data } : staged.data;
-          return makeSnapshot(ref.id, data);
-        }
-        return makeSnapshot(ref.id, getData(ref.collectionName, ref.id));
-      },
-      set(ref, data, options = {}) {
-        if (!ref || ref.__kind !== 'doc') throw new Error('Transaction set requires a document reference.');
-        pending.set(`${ref.collectionName}/${ref.id}`, {
-          op: 'set',
-          colName: ref.collectionName,
-          id: ref.id,
-          data: clone(data || {}),
-          merge: Boolean(options && options.merge),
-        });
-      },
-      update(ref, data) {
-        if (!ref || ref.__kind !== 'doc') throw new Error('Transaction update requires a document reference.');
-        pending.set(`${ref.collectionName}/${ref.id}`, {
-          op: 'update',
-          colName: ref.collectionName,
-          id: ref.id,
-          data: clone(data || {}),
-          merge: true,
-        });
-      },
-      delete(ref) {
-        if (!ref || ref.__kind !== 'doc') throw new Error('Transaction delete requires a document reference.');
-        pending.set(`${ref.collectionName}/${ref.id}`, {
-          op: 'delete',
-          colName: ref.collectionName,
-          id: ref.id,
-        });
-      },
-    };
+    const execute = async () => {
+      stats.transactions += 1;
+      const pending = new Map(); // path -> { op, data, merge, colName, id }
+      const tx = {
+        async get(ref) {
+          if (ref && ref.__kind === 'query') {
+            // Firestore allows query reads inside transactions as long as they
+            // happen before the first write. Reflect any staged state too.
+            return makeQuerySnapshot(queryEntries(ref.collectionName, ref.filters, ref.limitCount, ref.order, pending));
+          }
+          if (!ref || ref.__kind !== 'doc') throw new Error('Transaction get requires a document reference.');
+          const key = `${ref.collectionName}/${ref.id}`;
+          const staged = pending.get(key);
+          if (staged) {
+            if (staged.op === 'delete') return makeSnapshot(ref.id, undefined);
+            const existing = getData(ref.collectionName, ref.id);
+            const data = staged.merge && existing !== undefined ? { ...existing, ...staged.data } : staged.data;
+            return makeSnapshot(ref.id, data);
+          }
+          return makeSnapshot(ref.id, getData(ref.collectionName, ref.id));
+        },
+        set(ref, data, options = {}) {
+          if (!ref || ref.__kind !== 'doc') throw new Error('Transaction set requires a document reference.');
+          pending.set(`${ref.collectionName}/${ref.id}`, {
+            op: 'set',
+            colName: ref.collectionName,
+            id: ref.id,
+            data: clone(data || {}),
+            merge: Boolean(options && options.merge),
+          });
+        },
+        update(ref, data) {
+          if (!ref || ref.__kind !== 'doc') throw new Error('Transaction update requires a document reference.');
+          pending.set(`${ref.collectionName}/${ref.id}`, {
+            op: 'update',
+            colName: ref.collectionName,
+            id: ref.id,
+            data: clone(data || {}),
+            merge: true,
+          });
+        },
+        delete(ref) {
+          if (!ref || ref.__kind !== 'doc') throw new Error('Transaction delete requires a document reference.');
+          pending.set(`${ref.collectionName}/${ref.id}`, {
+            op: 'delete',
+            colName: ref.collectionName,
+            id: ref.id,
+          });
+        },
+      };
 
-    const result = await fn(tx);
-    // Commit only after the callback resolves.
-    for (const entry of pending.values()) {
-      if (entry.op === 'delete') {
-        collectionMap(entry.colName).delete(entry.id);
-      } else if (entry.merge) {
-        const existing = getData(entry.colName, entry.id);
-        if (existing === undefined) {
-          throw new Error(`No document to update: ${entry.colName}/${entry.id}`);
+      const result = await fn(tx);
+      // Commit only after the callback resolves.
+      for (const entry of pending.values()) {
+        if (entry.op === 'delete') {
+          collectionMap(entry.colName).delete(entry.id);
+        } else if (entry.merge) {
+          const existing = getData(entry.colName, entry.id);
+          if (existing === undefined) {
+            throw new Error(`No document to update: ${entry.colName}/${entry.id}`);
+          }
+          writeData(entry.colName, entry.id, entry.data, { merge: true });
+        } else {
+          writeData(entry.colName, entry.id, entry.data);
         }
-        writeData(entry.colName, entry.id, entry.data, { merge: true });
-      } else {
-        writeData(entry.colName, entry.id, entry.data);
       }
-    }
-    return result;
+      return result;
+    };
+    const next = txChain.then(execute, execute);
+    txChain = next.then(() => undefined, () => undefined);
+    return next;
   }
 
   /** Plain-object copy of the whole store, for assertions. */

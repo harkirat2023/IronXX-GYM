@@ -12,7 +12,7 @@ function verifySignature(body, supplied, secret) {
   const a = Buffer.from(expected); const b = Buffer.from(supplied);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-const rank = { Submitted: 1, Sent: 2, Delivered: 3, Read: 4, Failed: 2 };
+const rank = { Accepted: 1, Submitted: 1, Sent: 2, Delivered: 3, Read: 4, Failed: 2 };
 async function handlePost(event, { db = getDb(), env = process.env } = {}) {
   const body = rawBody(event);
   if (!verifySignature(body, header(event, 'x-hub-signature-256'), env.WHATSAPP_APP_SECRET)) return { statusCode: 401, body: 'Unauthorized' };
@@ -37,9 +37,9 @@ async function handlePost(event, { db = getDb(), env = process.env } = {}) {
         const [freshEvent, freshJob] = await Promise.all([tx.get(eventRef), tx.get(ref)]);
         if (freshEvent.exists) return;
         if (freshJob.exists) {
-          const current = String(freshJob.data()?.status || 'Submitted');
+          const current = String(freshJob.data()?.status || 'Accepted');
           const currentRank = rank[current] || 0; const targetRank = rank[target] || 0;
-          if (targetRank >= currentRank) tx.update(ref, { status: target, [`${target.toLowerCase()}At`]: new Date(Number(status.timestamp || Date.now()) * 1000).toISOString(), updatedAt: new Date().toISOString() });
+          if (targetRank >= currentRank) tx.update(ref, { status: target, deliveryConfirmed: ['Delivered', 'Read'].includes(target), [`${target.toLowerCase()}At`]: new Date(Number(status.timestamp || Date.now()) * 1000).toISOString(), updatedAt: new Date().toISOString() });
         }
         tx.set(eventRef, { providerId, status: target, receivedAt: new Date().toISOString() });
       });

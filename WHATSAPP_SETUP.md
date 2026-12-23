@@ -28,12 +28,15 @@ Names match the application implementation. Older `WHATSAPP_API_VERSION` is stil
 | --- | --- |
 | `FIREBASE_SERVICE_ACCOUNT` | Firebase Console → Project settings → Service accounts → generate private key. Store as server-only JSON in Netlify/local environment. Never commit it. |
 | `WHATSAPP_ENABLED` | Owner/developer controlled server kill switch. Set `false` until live sending has explicit owner approval. |
-| `WHATSAPP_ACCESS_TOKEN` | Meta Business Portfolio system-user token with required WhatsApp permissions. Secret. |
+| `WHATSAPP_PROVIDER` | Server-side provider override: `mock`, `manual`, or `cloud`. Cloud still requires `WHATSAPP_ENABLED=true`. |
+| `WHATSAPP_TEST_MODE` | When `true`, Cloud sends are restricted to `WHATSAPP_TEST_RECIPIENTS` only. Empty allowlist blocks all sends. |
+| `WHATSAPP_TEST_RECIPIENTS` | Comma-separated allowlisted Indian mobile numbers (e.g. `919876543210`) permitted during test mode. |
+| `WHATSAPP_ACCESS_TOKEN` | Meta Business Portfolio system-user token (or temporary test token) with WhatsApp messaging permissions. Secret. |
 | `WHATSAPP_PHONE_NUMBER_ID` | Meta WhatsApp API Setup phone number ID. |
 | `WHATSAPP_BUSINESS_ACCOUNT_ID` | Meta WhatsApp Manager / Business Account ID. |
-| `WHATSAPP_APP_SECRET` | Meta app Basic settings. Secret used for webhook HMAC validation. |
+| `WHATSAPP_APP_SECRET` | Meta app Basic settings. Secret used for webhook HMAC validation (`whatsapp-webhook`). Not required for outbound `Test Connection` / `Send Test Message`. |
 | `WHATSAPP_VERIFY_TOKEN` | Random secret chosen during webhook setup, also entered in Meta webhook configuration. |
-| `WHATSAPP_GRAPH_API_VERSION` | Explicit supported Graph API version. Current setup example is `v27.0`; check Meta’s current Graph API support before changing it. |
+| `WHATSAPP_GRAPH_API_VERSION` | Explicit supported Graph API version (e.g. `v25.0` or `v27.0`). Check Meta’s current Graph API support before changing it. |
 | `WHATSAPP_TEMPLATE_NAME` | Approved fallback template name, if used. |
 | `WHATSAPP_TEMPLATE_LANGUAGE` | Exact approved language code, commonly `en_US`. |
 | `WHATSAPP_TEMPLATE_WELCOME` | Approved welcome template mapping. |
@@ -86,7 +89,7 @@ Netlify documents Scheduled Functions as available on all pricing plans; they ex
 | `Simulated` | Mock-only simulation; no external request. |
 | `Manual Pending` | A `wa.me` link is available; owner still must press Send. |
 | `Manually Sent` | Owner marked the action as done; not Meta-confirmed. |
-| `Submitted` / `Sent` | Meta accepted/submitted the API request; not necessarily delivered. |
+| `Accepted` / `Sent` | Meta accepted the API request (`deliveryConfirmed: false`); not yet confirmed delivered. Legacy `Submitted` records are still recognized. |
 | `Delivered` / `Read` | Meta webhook confirmation. |
 | `Failed` / `Skipped` | Failed or suppressed after revalidation. |
 | `Delivery Unknown` | A timeout made acceptance ambiguous; never blindly retried. |
@@ -106,6 +109,20 @@ The owner should maintain the Meta portfolio and billing relationship. Rotate sy
 ## Hosting and cost boundaries
 
 Mock and Manual work without Meta API charges. Cloud API charges are set by Meta’s current pricing, template category, country, and policy. The portal’s budget is an application-side estimate and reservation guard, not invoice reconciliation. Netlify Scheduled Functions are available on free plans according to Netlify documentation, but scheduled invocations and API work use Netlify function allowance. Firestore usage scales with owner page reads, the daily/15-minute scheduler lookups, candidate member revalidation, and each job/usage write; use the bounded batches and avoid refreshing the history screen repeatedly for large datasets.
+
+## Owner-only test connection and test send
+
+In the dashboard under **WhatsApp Communications → Settings** (or Overview quick action):
+
+1. Click **Test Connection** (`POST /api/communication-admin`, `{ action: "test-connection" }`). This reads sender metadata (`GET /{version}/{phoneNumberId}`) from Meta without sending a message and never exposes access tokens.
+2. Under **Send Test Message**, enter an allowlisted Indian mobile number, confirm the exact Meta-approved template name (e.g. `hello_world` with language `en_US`), and click **Send Test Message** (`{ action: "send-test", recipient, templateName, language }`).
+   - Built-in `hello_world` sends **no body parameters** (`components` omitted), matching Meta's required signature.
+   - API acceptance is recorded as **`Accepted`** with `deliveryConfirmed: false`. Confirmed delivery only happens when Meta posts a signed webhook status event.
+   - Keep `WHATSAPP_TEST_MODE=true` until production templates and consents are approved.
+
+## Notes on duplicate `.env` keys
+
+Avoid defining the same variable twice in `.env` (for example `WHATSAPP_ENABLED`, `WHATSAPP_PROVIDER`, or `WHATSAPP_TEMPLATE_LANGUAGE`); remove stale duplicate lines manually so the active value is unambiguous.
 
 ## References
 

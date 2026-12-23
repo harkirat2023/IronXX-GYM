@@ -55,8 +55,29 @@ test('Cloud usage reservations enforce a daily cap and require estimates when a 
   const job = await service.enqueue({ memberDocId: 'm1', member: { name: 'A', phone: '9876543210', whatsappConsent: true }, type: 'welcome', parameters: ['A'], idempotencyKey: 'cloud_message_01', settings: { mode: 'cloud' } });
   await service.processDue({ jobId: job.jobId });
   assert.equal(calls, 1);
-  assert.equal(db.dump().communicationJobs[job.jobId].status, 'Submitted');
+  assert.equal(db.dump().communicationJobs[job.jobId].status, 'Accepted');
+  assert.equal(db.dump().communicationJobs[job.jobId].deliveryConfirmed, false);
   assert.equal(db.dump().communicationUsage['month_2027-01'].estimatedSpend, 1);
+});
+
+test('Cloud test mode blocks recipients outside the server allowlist', async () => {
+  const db = createFakeFirestore({ seed: { communicationSettings: { main: { mode: 'cloud', automationEnabled: true, dailyLimit: 20, monthlyBudget: 0, reminderDays: [7, 3], sendingTime: '10:00' } }, members: { m1: { name: 'A', phone: '9876543210', whatsappConsent: true } } } });
+  let calls = 0;
+  const env = {
+    WHATSAPP_ENABLED: 'true',
+    WHATSAPP_ACCESS_TOKEN: 'x',
+    WHATSAPP_PHONE_NUMBER_ID: 'x',
+    WHATSAPP_APP_SECRET: 'x',
+    WHATSAPP_TEMPLATE_NAME: 'approved',
+    WHATSAPP_TEST_MODE: 'true',
+    WHATSAPP_TEST_RECIPIENTS: '919876543210',
+  };
+  const blocked = createCommunicationsService({ db, now: () => NOW, env: { ...env, WHATSAPP_TEST_RECIPIENTS: '919999999999' }, fetchImpl: async () => { calls += 1; return { ok: true, json: async () => ({ messages: [{ id: 'wamid.blocked' }] }) }; } });
+  const job = await blocked.enqueue({ memberDocId: 'm1', member: { name: 'A', phone: '9876543210', whatsappConsent: true }, type: 'welcome', parameters: ['A'], idempotencyKey: 'test_allowlist_block', settings: { mode: 'cloud' } });
+  await blocked.processDue({ jobId: job.jobId });
+  assert.equal(calls, 0);
+  assert.equal(db.dump().communicationJobs[job.jobId].status, 'Failed');
+  assert.equal(db.dump().communicationJobs[job.jobId].sanitizedError, 'TEST_RECIPIENT_NOT_ALLOWED');
 });
 
 test('Meta webhook verifies HMAC, deduplicates events and advances status without regressing delivered state', async () => {
